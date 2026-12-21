@@ -1,0 +1,13 @@
+BXD Muse — a downstream distribution of BlackwellXceed-Dense 0.1.1
+Upstream: https://github.com/wjsghk7664/BlackwellXceed-Dense/tree/v0.1.1
+Commit: d4b968cfe79579dccb01cc4e939cc65b18d88a4d
+The upstream README declares Apache License 2.0. See LICENSE.
+
+This is not an official release of the upstream project or the model authors.
+Local changes include Muse Q8 attention, a compact tool template, RAM KV
+snapshots, FFN tail residency, an exact n-gram lookup and BPE memoization.
+Upstream training, conversion, and release automation are not included.
+Original copyright and license statements in source files remain in effect.
+See third_party/stb/stb_image.h for its dual license and THIRD_PARTY.md for
+Strata attribution. Model weights and the NVIDIA driver/toolkit are not
+part of this source distribution. They are subject to their own terms.
