@@ -1,0 +1,20 @@
+{
+  "case": "marker0",
+  "ok": true,
+  "sec": 3.0651,
+  "tokens": 258588,
+  "cached": 258570,
+  "prefill_ms": 362.52063,
+  "decode_ms": 2504.9725,
+  "tps": 49.5015415,
+  "output": 124,
+  "ttft_ms": 551.34428,
+  "tau": 7.29411765,
+  "small": 0,
+  "tokenize_ms": 4.859192,
+  "prefix_hits": 16,
+  "graph": 0,
+  "skipped_bytes": 291923840,
+  "ram_hits": 6,
+  "sha256": "f7e0d1c928c2ea4190d6bd777d8ed4896afe614eadc58497da7174b21184f67c"
+}

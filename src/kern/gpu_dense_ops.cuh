@@ -1274,7 +1274,9 @@ struct alignas(16) FlashPrefillSm80D128Smem {
 };
 static_assert(sizeof(FlashPrefillSm80D128Smem) == 40960, "FlashPrefillSm80D128Smem must be exact 40 KiB for 2 CTAs/SM");
 
-template <bool KV_INT8 = false>
+// Mode 0: general implementation. 1/2: SM120 Muse global/SWA static geometry.
+// Mode 3: global Muse with cold INT4 and hot Q8 rows.
+template <bool KV_INT8 = false, int Mode = 0>
 static __global__ void __launch_bounds__(256, 2) k_flash_prefill_m16n8k16_d128_sm80(
     const float* __restrict__ q,
     const void* __restrict__ k_cache_raw,
@@ -1285,8 +1287,12 @@ static __global__ void __launch_bounds__(256, 2) k_flash_prefill_m16n8k16_d128_s
     bool is_sliding, int sliding_window, int kv_ring_cap,
     float* __restrict__ attn_out,
     const __half* __restrict__ k_scale_cache = nullptr,
-    const __half* __restrict__ v_scale_cache = nullptr) {
+    const __half* __restrict__ v_scale_cache = nullptr, ColdView cold = {}) {
 #if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 800)
+  if constexpr (Mode != 0) {
+    n_head = 32; n_head_kv = 2; softcap = 0.f;
+    is_sliding = Mode == 2; sliding_window = 2048;
+  }
   static constexpr int kBQ = 128;
   static constexpr int kBK = 32;
   static constexpr int kD = 128;
@@ -1375,6 +1381,16 @@ static __global__ void __launch_bounds__(256, 2) k_flash_prefill_m16n8k16_d128_s
   const int k_base_tid = tid >> 4;
 
   for (int t0 = t_begin; t0 < cta_t_end; t0 += kBK) {
+    if constexpr (Mode == 1 || Mode == 2) {
+      // A single warp hints both 128-byte rows for the following tile.
+      const int t = t0 + kBK + lane;
+      if (warp == 0 && t < cta_t_end) {
+        const int row = Mode == 2 ? t % kv_ring_cap : t;
+        const size_t off = (size_t(row) * 2 + hkv) * 128;
+        asm volatile("prefetch.global.L2 [%0];" :: "l"(static_cast<const int8_t*>(k_cache_raw) + off));
+        asm volatile("prefetch.global.L2 [%0];" :: "l"(static_cast<const int8_t*>(v_cache_raw) + off));
+      }
+    }
     // 1. Load K[32][128] into XOR-swizzled `sm.kv` (2 `uint4` loads/thread, 0 bank conflicts).
 #pragma unroll
     for (int u = 0; u < 2; ++u) {
@@ -1382,10 +1398,13 @@ static __global__ void __launch_bounds__(256, 2) k_flash_prefill_m16n8k16_d128_s
       const int t = t0 + k;
       uint4 kv4 = make_uint4(0u, 0u, 0u, 0u);
       if (t >= cta_t_start && t < cta_t_end) {
-        const int slot = is_sliding ? (t % kv_ring_cap) : t;
+        const int slot = (is_sliding || Mode == 3) ? (t % kv_ring_cap) : t;
         const size_t head_idx = static_cast<size_t>(slot) * n_head_kv + hkv;
         const size_t elem_off = head_idx * kD + v_d8;
-        if constexpr (KV_INT8) {
+        if (Mode == 3 && t < cold.cutoff(prefix_len)) {
+          const auto& c = cold.data[t*2+hkv].k;
+          kv4 = int8x8_to_half8_scaled(make_uint2(unpack_cold4(c,v_d8/4),unpack_cold4(c,v_d8/4+1)), __half2half2(c.scale));
+        } else if constexpr (KV_INT8) {
           const __half2 ks2 = __half2half2(__ldg(&k_scale_cache[head_idx]));
           const uint2 rk = __ldg(reinterpret_cast<const uint2*>(static_cast<const int8_t*>(k_cache_raw) + elem_off));
           kv4 = int8x8_to_half8_scaled(rk, ks2);
@@ -1452,10 +1471,13 @@ static __global__ void __launch_bounds__(256, 2) k_flash_prefill_m16n8k16_d128_s
       const int t = t0 + k;
       uint4 vv4 = make_uint4(0u, 0u, 0u, 0u);
       if (t >= cta_t_start && t < cta_t_end) {
-        const int slot = is_sliding ? (t % kv_ring_cap) : t;
+        const int slot = (is_sliding || Mode == 3) ? (t % kv_ring_cap) : t;
         const size_t head_idx = static_cast<size_t>(slot) * n_head_kv + hkv;
         const size_t elem_off = head_idx * kD + v_d8;
-        if constexpr (KV_INT8) {
+        if (Mode == 3 && t < cold.cutoff(prefix_len)) {
+          const auto& c = cold.data[t*2+hkv].v;
+          vv4 = int8x8_to_half8_scaled(make_uint2(unpack_cold4(c,v_d8/4),unpack_cold4(c,v_d8/4+1)), __half2half2(c.scale));
+        } else if constexpr (KV_INT8) {
           const __half2 vs2 = __half2half2(__ldg(&v_scale_cache[head_idx]));
           const uint2 rv = __ldg(reinterpret_cast<const uint2*>(static_cast<const int8_t*>(v_cache_raw) + elem_off));
           vv4 = int8x8_to_half8_scaled(rv, vs2);
@@ -1912,7 +1934,7 @@ inline void launch_flash_attention(
     float* d_attn_out,
     const __half* d_k_scale = nullptr,
     const __half* d_v_scale = nullptr,
-    const int32_t* d_prefix_len_ptr = nullptr) {
+    const int32_t* d_prefix_len_ptr = nullptr, ColdView cold = {}, bool fast_prefill = false) {
   static int cached_cc = 0;
   static int cached_cc_min = 0;
   if (cached_cc == 0) {
@@ -1940,6 +1962,20 @@ inline void launch_flash_attention(
       }
       const dim3 sm80_grid(static_cast<unsigned>(n_head_kv),
                            static_cast<unsigned>((total_q + 127) / 128));
+      if constexpr (KV_INT8) {
+        if (cold.data || (fast_prefill && cached_cc == 12 && cached_cc_min == 0 && n_head == 32 &&
+                          n_head_kv == 2 && softcap == 0.f && (!is_sliding || sliding_window == 2048))) {
+          auto launch = [&]<int Mode>() {
+            k_flash_prefill_m16n8k16_d128_sm80<true, Mode><<<sm80_grid, 256, 0, stream>>>(
+                d_q, d_k_cache, d_v_cache, M, prefix_len, n_head, n_head_kv, attn_scale, softcap,
+                is_sliding, sliding_window, kv_ring_cap, d_attn_out, d_k_scale, d_v_scale, cold);
+          };
+          if (cold.data) launch.template operator()<3>();
+          else if (is_sliding) launch.template operator()<2>();
+          else launch.template operator()<1>();
+          return;
+        }
+      }
       k_flash_prefill_m16n8k16_d128_sm80<KV_INT8><<<sm80_grid, 256, 0, stream>>>(
           d_q, d_k_cache, d_v_cache, M, prefix_len, n_head, n_head_kv,
           attn_scale, softcap, is_sliding, sliding_window, kv_ring_cap,
@@ -1995,6 +2031,13 @@ inline void launch_flash_attention(
     return;
   }
   if constexpr (KV_INT8) {
+    if (cold.data) {
+      k_muse_q8_grouped<2, 4, true><<<dim3(16, M), 256, 0, stream>>>(
+          d_q, static_cast<const int8_t*>(d_k_cache), static_cast<const int8_t*>(d_v_cache), M,
+          prefix_len, attn_scale, false, 0, kv_ring_cap, d_positions, d_kv_slots, d_tree_mask,
+          d_attn_out, d_k_scale, d_v_scale, d_prefix_len_ptr, cold);
+      return;
+    }
     if (cached_cc == 12 && cached_cc_min == 0 && head_dim == 128 && n_head == 32 && n_head_kv == 2 &&
         softcap == 0.f && M >= 1 && M <= 32 && (!is_sliding || kv_ring_cap >= 8) && use_muse_q8_grouped()) {
       auto launch = [&]<int Heads, int Depth>() {

@@ -1,4 +1,3 @@
-// Modified for spgsroot/bxd-muse: do not embed the build directory in error strings.
 #include "vision/vision_encoder.h"
 
 #include <cuda_fp16.h>
@@ -32,7 +31,7 @@ namespace {
   do {                                                                                                   \
     cudaError_t _e = (expr);                                                                             \
     if (_e != cudaSuccess) {                                                                             \
-      vx::fail("vision_encoder CUDA error ({}) at {}:{}", cudaGetErrorString(_e), "vision_encoder.cu", __LINE__);   \
+      vx::fail("vision_encoder CUDA error ({}) at {}:{}", cudaGetErrorString(_e), __FILE__, __LINE__);   \
     }                                                                                                    \
   } while (0)
 

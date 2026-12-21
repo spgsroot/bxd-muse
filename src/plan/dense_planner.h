@@ -1,3 +1,4 @@
+// Modified for spgsroot/bxd-muse; based on BlackwellXceed-Dense v0.1.1. See NOTICE.
 #pragma once
 // 3-Way + VRAM-Gated GeGLU Sparse Hybrid Split Planner for AmpereXceed-Dense v0.2 (`sm_86` / `sm_80`).
 //
@@ -42,6 +43,10 @@ struct PlanOptions {
   uint64_t drafter_vram_bytes = 160ull * 1024 * 1024;  // Compact 1-2L DFlash2/MTP head or 0 for Suffix/Self-Spec
   uint64_t vision_vram_bytes = 0;                      // Optional VRAM reserve for VisionEncoder (--mmproj)
   uint64_t wddm_margin_bytes = 640ull * 1024 * 1024;   // Single physical GDDR safety margin above WDDM eviction watermark!
+  uint64_t linux_margin_bytes = 256ull << 20;
+  int prefill_batch = 0;  // 0 preserves upstream automatic sizing
+  int q4_recent = 0;     // 0 = full Q8; experimental Muse global layers only
+  int hot_ring() const { return q4_recent + 2 * (prefill_batch ? prefill_batch : 512) + 512; }
   bool enable_pcie_dma_overlap = true;
   bool enable_cpu_avx2_overlap = true;
   // Runtime GeGLU Gate-Driven Sparsity on CPU-spilled FFN neurons (`0.0` = 100% dense lossless; e.g. `0.60` = skip 60% near-zero GeGLU channels -> keep top 40% active!):

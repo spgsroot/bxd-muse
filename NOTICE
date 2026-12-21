@@ -6,6 +6,8 @@ The upstream README declares Apache License 2.0. See LICENSE.
 This is not an official release of the upstream project or the model authors.
 Local changes include Muse Q8 attention, a compact tool template, RAM KV
 snapshots, FFN tail residency, an exact n-gram lookup and BPE memoization.
+Linux additions include a tuned prefill kernel, hybrid Q4/Q8, prefix and
+incremental KV caches, adaptive verification, DMA graphs and service tooling.
 Upstream training, conversion, and release automation are not included.
 Original copyright and license statements in source files remain in effect.
 See third_party/stb/stb_image.h for its dual license and THIRD_PARTY.md for

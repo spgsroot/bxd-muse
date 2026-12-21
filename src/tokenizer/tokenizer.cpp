@@ -780,7 +780,11 @@ std::vector<int32_t> Tokenizer::encode(std::string_view text, bool add_bos_overr
   return encode_memoized(text, 0, add_bos_override, parse_special);
 }
 
-std::vector<int32_t> Tokenizer::encode_memoized(std::string_view text, size_t slots, bool add_bos_override, bool parse_special) const {
+std::vector<int32_t> Tokenizer::encode_memoized(std::string_view text, size_t slots, bool add_bos_override,
+                                                bool parse_special, PromptPrefix* prefix) const {
+  if (prefix) prefix->reused = 0;
+  if (!impl_->is_o200k || add_bos_override || !parse_special || text.size() < 4096 || text.size() > (4u<<20))
+    prefix = nullptr;
   std::vector<Impl::PieceSlot> cache;
   if (slots && impl_->is_o200k && text.size() >= 4096) {
     size_t count = 1;
@@ -795,6 +799,29 @@ std::vector<int32_t> Tokenizer::encode_memoized(std::string_view text, size_t sl
 
   bool first_segment = true;
   size_t pos = 0;
+  PromptPrefix fresh;
+  if (prefix && prefix->owner == impl_.get()) {
+    const size_t n = std::min(text.size(), prefix->text.size());
+    const size_t common = std::mismatch(text.begin(), text.begin()+n, prefix->text.begin()).first - text.begin();
+    if (common == text.size() && common == prefix->text.size()) {
+      prefix->reused = prefix->ids.size();
+      return prefix->ids;
+    }
+    // Look ahead through the longest marker: a partial match immediately before
+    // a cut may otherwise become a longer special in the changed suffix.
+    const size_t guard = impl_->specials.empty() ? 0 : impl_->specials.front().first.size();
+    for (const auto& cut : prefix->cuts) {
+      if (cut.bytes + guard > common) break;
+      fresh.cuts.push_back(cut);
+    }
+    if (!fresh.cuts.empty()) {
+      const auto cut = fresh.cuts.back();
+      pos = cut.bytes;
+      ids.assign(prefix->ids.begin(), prefix->ids.begin()+cut.tokens);
+      fresh.reused = cut.tokens;
+      first_segment = false;
+    }
+  }
   while (pos < text.size()) {
     size_t best_pos = std::string_view::npos;
     size_t best_len = 0;
@@ -833,10 +860,16 @@ std::vector<int32_t> Tokenizer::encode_memoized(std::string_view text, size_t sl
         ids.push_back(best_id);
       }
       pos = best_pos + best_len;
+      if (prefix && fresh.cuts.size() < 4096 && (fresh.cuts.empty() || pos - fresh.cuts.back().bytes >= 256))
+        fresh.cuts.push_back({pos,ids.size()});
       first_segment = false;
     } else {
       break;
     }
+  }
+  if (prefix && ids.size() <= (1u<<20)) {
+    fresh.text = text; fresh.ids = ids; fresh.owner = impl_.get();
+    *prefix = std::move(fresh);
   }
   return ids;
 }

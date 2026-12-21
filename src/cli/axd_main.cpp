@@ -1,3 +1,4 @@
+// Modified for spgsroot/bxd-muse; based on BlackwellXceed-Dense v0.1.1. See NOTICE.
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -46,6 +47,20 @@
 #endif
 
 namespace {
+
+void apply_muse_plan(axd::plan::PlanOptions& p) {
+  auto number = [](const char* key, int fallback, int low, int high) {
+    const auto* s = std::getenv(key);
+    if (!s || !*s) return fallback;
+    char* end = nullptr;
+    const long value = std::strtol(s, &end, 10);
+    if (*end || value < low || value > high) vx::fail("Invalid {}", key);
+    return int(value);
+  };
+  p.linux_margin_bytes = uint64_t(number("BXD_LINUX_MARGIN_MIB",256,192,4096)) << 20;
+  p.prefill_batch = number("BXD_PREFILL_BATCH",0,0,2048);
+  p.q4_recent = number("BXD_Q4_RECENT",0,0,131072);
+}
 
 uint32_t parse_type_name(std::string_view s) {
   if (s == "FITQ_T2" || s == "T2" || s == "2.2") return static_cast<uint32_t>(vx::GgmlType::FITQ_T2);
@@ -264,6 +279,7 @@ int cmd_plan(int argc, char** argv) {
     cards.push_back(axd::plan::make_preset_card(card));
   }
 
+  apply_muse_plan(popts);
   for (const auto& hw : cards) {
     const auto sp = axd::plan::build_split_plan(mspec, hw, popts);
     const std::string txt = axd::plan::format_split_plan(mspec, sp);
@@ -1560,6 +1576,7 @@ int cmd_serve(int argc, char** argv) {
   axd::plan::PlanOptions popts;
   popts.max_context = max_ctx;
   popts.spec_window_m = srv_cfg.default_spec_window;
+  apply_muse_plan(popts);
   popts.kv_fp8_or_q8 = kv_q8;
   popts.drafter_vram_bytes = drafter_vram_reserve;
   popts.vision_vram_bytes = vision_vram_reserve;

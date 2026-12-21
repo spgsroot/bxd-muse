@@ -1,3 +1,4 @@
+// Modified for spgsroot/bxd-muse; based on BlackwellXceed-Dense v0.1.1. See NOTICE.
 #include "plan/dense_planner.h"
 
 #include <algorithm>
@@ -356,7 +357,13 @@ SplitPlan build_split_plan(const model::DenseModelSpec& m, const HardwareEnvelop
   p.layers.resize(m.n_layer);
 
   // 1. Strict physical GDDR6 WDDM safety margin (prevents Windows WDDM from silently paging weights to PCIe shared RAM!).
-  const uint64_t margin = hw.is_wddm ? opts.wddm_margin_bytes : (256ull * 1024 * 1024);
+  const uint64_t margin = hw.is_wddm ? opts.wddm_margin_bytes : opts.linux_margin_bytes;
+  if (opts.prefill_batch && (m.family != model::Family::MuseGlimmer || opts.prefill_batch < 512 ||
+      opts.prefill_batch > 2048 || opts.prefill_batch % 256)) vx::fail("Invalid Muse prefill batch");
+  if (opts.q4_recent && (!opts.kv_fp8_or_q8 || m.family != model::Family::MuseGlimmer ||
+      hw.cc_major != 12 || hw.cc_minor != 0 || opts.q4_recent < 1024 || opts.q4_recent % 256 ||
+      opts.q4_recent > 131072 || opts.hot_ring() >= opts.max_context))
+    vx::fail("Experimental hybrid KV needs SM120 Muse Q8 and a 256-aligned recent window smaller than context");
   const uint64_t cap_total = (hw.vram_total_bytes > margin) ? (hw.vram_total_bytes - margin) : 0;
   const uint64_t free_safe = (hw.vram_free_bytes > margin) ? (hw.vram_free_bytes - margin) : (hw.vram_free_bytes / 2);
   p.usable_vram_budget = std::min(cap_total, free_safe);
@@ -374,9 +381,14 @@ SplitPlan build_split_plan(const model::DenseModelSpec& m, const HardwareEnvelop
 
     // HybridDenseEngine allocates `sliding_window + 512 + spec_pad` for SWA layers and `ctx + spec_pad` for Global layers,
     // with separate K and V buffers (even when k_eq_v is true, until single-buffer unified KV is implemented).
-    const int eff_tokens = ls.is_sliding
-                               ? (ls.sliding_window + 512 + spec_pad)
-                               : (ctx + spec_pad);
+    const int batch = opts.prefill_batch ? opts.prefill_batch : 512;
+    const int eff_tokens = ls.is_sliding ? (ls.sliding_window + batch + spec_pad)
+        : ((opts.q4_recent ? opts.hot_ring() : ctx) + spec_pad);
+    if (!ls.is_sliding && opts.q4_recent) {
+      if (ls.n_head != 32 || ls.n_head_kv != 2 || ls.head_dim != 128 || ls.attn_softcap != 0.f)
+        vx::fail("Unsupported attention geometry for hybrid KV");
+      kv_opt += static_cast<uint64_t>(ctx - opts.q4_recent) * 2 * 144;
+    }
     kv_opt += static_cast<uint64_t>(std::ceil(static_cast<double>(eff_tokens) * 2.0 * ls.kv_dim() * elem_bytes));
   }
   p.kv_cache_vram_bytes = kv_opt;
@@ -385,7 +397,9 @@ SplitPlan build_split_plan(const model::DenseModelSpec& m, const HardwareEnvelop
   // 3. Exact Activation + Prefill/DMA Staging Workspace (accounts for 512-token prefill buffers + 2-slot prefill/DMA ping-pong!).
   uint64_t max_l_ffn = 0;
   for (uint64_t fb : m.layer_ffn_bytes) max_l_ffn = std::max(max_l_ffn, fb);
-  const uint64_t base_ws = 264ull * 1024 * 1024 + opts.vision_vram_bytes;
+  // Reserve activations, tap buffer and the larger VTQ scratch BEFORE partitioning FFN.
+  const uint64_t extra = opts.prefill_batch > 512 ? (uint64_t(opts.prefill_batch - 512) << 19) + (96ull << 20) : 0;
+  const uint64_t base_ws = (264ull << 20) + opts.vision_vram_bytes + extra;
   p.drafter_vram_bytes = (opts.spec_window_m > 1) ? opts.drafter_vram_bytes : 0;
   const uint64_t all_vram_needed = p.kv_cache_vram_bytes + base_ws + p.drafter_vram_bytes +
                                    m.bytes_head + m.bytes_norms + m.bytes_attn_total + m.bytes_ffn_total;
@@ -732,7 +746,7 @@ std::string format_split_plan(const model::DenseModelSpec& m, const SplitPlan& p
   out += std::format(" VRAM Allocation Ledger ({:.2f} / {:.2f} GiB used):\n",
                      gib(p.total_vram_used_bytes), gib(p.usable_vram_budget));
   out += std::format("   - {} KV Cache (ctx={}) : {:6.1f} MiB  [Saved {:.2f} GiB vs naive {:.2f} GiB FP16 KV!]\n",
-                     p.opts.kv_fp8_or_q8 ? "INT8" : "FP16", p.opts.max_context, mib(p.kv_cache_vram_bytes),
+                     p.opts.q4_recent ? "HYBRID-Q4/Q8" : (p.opts.kv_fp8_or_q8 ? "INT8" : "FP16"), p.opts.max_context, mib(p.kv_cache_vram_bytes),
                      gib(p.naive_kv_cache_bytes > p.kv_cache_vram_bytes ? p.naive_kv_cache_bytes - p.kv_cache_vram_bytes : 0),
                      gib(p.naive_kv_cache_bytes));
   out += std::format("   - Workspace + PingPong   : {:6.1f} MiB  (Exact 2-layer DMA ring: {:.1f} MiB)\n",

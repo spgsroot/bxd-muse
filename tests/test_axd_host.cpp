@@ -189,6 +189,12 @@ void test_dual_tokenizer() {
                  "o200k BPE cache changed IDs on collision, output growth or special boundaries");
     }
   }
+  axd::tok::PromptPrefix memo;
+  for (const std::string& sample : {text, text, text+"a", text.substr(0, text.size()-123)+"bc", std::string(5000, 'a'), text}) {
+    const auto full = muse.encode(sample);
+    AXD_EXPECT(muse.encode_memoized(sample, 1024, false, true, &memo) == full, "prefix checkpoint changed token IDs");
+    if (sample.size() == text.size()+1) AXD_EXPECT(memo.reused > 0, "prefix cache not exercised");
+  }
   std::printf(" [PASS] Dual-mode Tokenizer (Gemma 4 SentencePiece + Llama/Qwen Byte-BPE)\n");
 }
 
@@ -838,6 +844,30 @@ void test_blackwell_nvfp4_mxfp_and_planner() {
       static_cast<uint32_t>(vx::GgmlType::VTQ_T3P5),
       static_cast<uint32_t>(vx::GgmlType::GGML_NVFP4));
   const auto hw_5060ti_win = axd::plan::make_preset_card("rtx5060ti-16g-win");
+  {
+    auto linux_hw = axd::plan::make_preset_card("rtx5080-16g");
+    axd::plan::PlanOptions tuned;
+    tuned.max_context = 260000; tuned.drafter_vram_bytes = 1461ull<<20;
+    const auto base = axd::plan::build_split_plan(win16_spec, linux_hw, tuned);
+    tuned.linux_margin_bytes += 128ull<<20;
+    tuned.prefill_batch = 1024;
+    const auto big = axd::plan::build_split_plan(win16_spec, linux_hw, tuned);
+    AXD_EXPECT(big.workspace_vram_bytes > base.workspace_vram_bytes && big.usable_vram_budget+(128ull<<20)==base.usable_vram_budget,
+               "batch or Linux guard budget not charged");
+    tuned.prefill_batch = 512; tuned.q4_recent = 8192;
+    const auto cold = axd::plan::build_split_plan(win16_spec, linux_hw, tuned);
+    AXD_EXPECT(base.kv_cache_vram_bytes > cold.kv_cache_vram_bytes+(600ull<<20), "cold KV budget mismatch");
+    tuned.kv_fp8_or_q8 = false;
+    bool refused = false;
+    try { (void)axd::plan::build_split_plan(win16_spec, linux_hw, tuned); } catch (const std::exception&) { refused = true; }
+    AXD_EXPECT(refused, "cold/FP16 combination must fail closed");
+#if defined(AXD_HAVE_CUDA)
+    axd::engine::KvLayout a,b; a.incremental=b.incremental=true;
+    a.add(nullptr,5200*256,256); b.add(nullptr,8100*256,256);
+    AXD_EXPECT(a.compatible(b) && a.bytes==8192*256, "append-only KV pitch changed within bucket");
+    b.add(nullptr,72); AXD_EXPECT(!a.compatible(b), "incompatible region list reused");
+#endif
+  }
   axd::plan::PlanOptions po;
   po.max_context = 32768;
   po.drafter_vram_bytes = 1380ull * 1024 * 1024;

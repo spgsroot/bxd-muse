@@ -1,0 +1,32 @@
+[Unit]
+Description=Local BXD Muse Glimmer inference (SM120)
+After=network.target nvidia-persistenced.service
+StartLimitIntervalSec=600
+StartLimitBurst=2
+
+[Service]
+Type=exec
+User=bxd-muse
+Group=bxd-muse
+WorkingDirectory=/opt/bxd-muse/current
+EnvironmentFile=/etc/bxd-muse.conf
+Environment=HOME=/var/lib/bxd-muse CUDA_CACHE_PATH=/var/cache/bxd-muse
+ExecStart=/usr/bin/python3 -Bu /opt/bxd-muse/current/muse.py serve
+StateDirectory=bxd-muse
+CacheDirectory=bxd-muse
+LimitMEMLOCK=4G
+UMask=0077
+Restart=on-failure
+RestartSec=15s
+TimeoutStopSec=45s
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+PrivateTmp=true
+RestrictSUIDSGID=true
+
+[Install]
+WantedBy=multi-user.target

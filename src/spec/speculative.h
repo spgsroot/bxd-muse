@@ -45,6 +45,7 @@ struct SpecConfig {
   bool preserve_kv_on_exit = false;            // Keep target & DFlash KV synchronized on exit for multi-turn reuse
   std::vector<engine::MultimodalEmbedSpan> mm_spans;  // Optional pre-encoded vision embeddings aligned to `prompt`
   std::function<bool(int32_t)> on_token;       // Streaming callback for non-EOS tokens; return false to stop early
+  bool adaptive_window = false;
   bool ngram_index = false;  // Opt in to the request-local DFlash prompt index.
 };
 
@@ -58,6 +59,7 @@ struct SpecResult {
   double gen_ms = 0.0;
   double draft_ms = 0.0;
   double ngram_ms = 0.0;
+  uint64_t small_windows = 0;
   double tokenize_ms = 0.0; // measured separately by the server, not included in prefill_ms
   uint64_t ngram_index_bytes = 0, ngram_queries = 0;
   uint64_t recycling_lookups = 0, recycling_hits = 0;

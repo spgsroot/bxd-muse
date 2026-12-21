@@ -5,6 +5,7 @@
 #include <cuda_runtime.h>
 #include <cstdint>
 #include <cstdlib>
+#include "kern/muse_cold.cuh"
 
 namespace axd::kern::gpu {
 
@@ -13,14 +14,14 @@ __device__ __forceinline__ float warp_reduce_max(float);
 // One CTA owns a single tree node and Heads adjacent query heads sharing a KV
 // head. Load each 4-byte KV lane once for the group. Retain the stock kernel's
 // 8 stripes, FP32 accumulation order, merge order, and explicit tree slots.
-template <int Heads, int Depth>
+template <int Heads, int Depth, bool Hybrid = false>
 static __global__ void __launch_bounds__(256) k_muse_q8_grouped(
     const float* __restrict__ q, const int8_t* __restrict__ k, const int8_t* __restrict__ v,
     int rows, int prefix, float scale, bool sliding, int window, int ring,
     const int32_t* __restrict__ positions, const int32_t* __restrict__ slots,
     const uint32_t* __restrict__ tree, float* __restrict__ out,
     const __half* __restrict__ ks, const __half* __restrict__ vs,
-    const int32_t* __restrict__ prefix_ptr) {
+    const int32_t* __restrict__ prefix_ptr, ColdView cold = {}) {
   constexpr int Warps = 8, QHeads = 32, Group = 16;
   static_assert(Heads > 0 && Heads <= Warps && Group % Heads == 0 && Depth > 0);
   __shared__ float maximum[Heads][Warps], sum[Heads][Warps];
@@ -46,7 +47,16 @@ static __global__ void __launch_bounds__(256) k_muse_q8_grouped(
     acc[i] = make_float4(0, 0, 0, 0);
   }
   struct Cell { int key; char4 val; __half sk, sv; };
-  auto fetch = [&](int slot) {
+  auto fetch = [&](int slot, bool current = false) {
+    if constexpr (Hybrid) {
+      if (!current && slot < cold.cutoff(n)) {
+        const auto& c = cold.data[slot * 2 + h / Group];
+        union { unsigned u; char4 v; } val;
+        val.u = unpack_cold4(c.v, lane);
+        return Cell{int(unpack_cold4(c.k, lane)), val.v, c.k.scale, c.v.scale};
+      }
+      if (!current || !slots) slot %= cold.ring;
+    }
     const size_t idx = static_cast<size_t>(slot) * 2 + h / Group;
     return Cell{__ldg(reinterpret_cast<const int*>(k) + idx * 32 + lane),
                 __ldg(reinterpret_cast<const char4*>(v) + idx * 32 + lane),
@@ -100,7 +110,7 @@ static __global__ void __launch_bounds__(256) k_muse_q8_grouped(
   for (int j = warp; j < rows; j += Warps) {
     const bool visible = tree ? ((tree[m] >> j) & 1u) != 0 : j <= m;
     if (visible && positions[j] >= begin) {
-      update(fetch(slots ? slots[j] : (sliding ? (n + j) % ring : n + j)));
+      update(fetch(slots ? slots[j] : (sliding ? (n + j) % ring : n + j), true));
     }
   }
 #pragma unroll

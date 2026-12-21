@@ -1075,7 +1075,13 @@ SpecResult generate_speculative(engine::HybridDenseEngine& target,
 
   while (static_cast<int>(res.tokens.size()) < max_new_tokens) {
     const int rem = max_new_tokens - static_cast<int>(res.tokens.size());
-    const int win_budget = std::min(M_cap, rem + 1);
+    // Keep native DFlash proposal geometry. Reduce verification only for low
+    // acceptance; regularly probe the original window to recover after phase changes.
+    const bool narrow = cfg.adaptive_window && dflash2_sparse && greedy && !has_grammar &&
+                        !force_full_chain && M_cap > 8 && res.rounds >= 3 &&
+                        recent_tau_ema < 3.75 && res.rounds % 8 != 7;
+    const int win_budget = std::min(narrow ? 8 : M_cap, rem + 1);
+    if (narrow && rem + 1 > 8) ++res.small_windows;
     const bool prose_now = (!has_grammar) && prose_state.prose();
     const float base_r = relax_eligible
                              ? ((prose_now && cfg.relax_r_prose > 0.0f) ? cfg.relax_r_prose : cfg.relax_r)

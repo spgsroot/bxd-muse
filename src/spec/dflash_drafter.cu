@@ -33,7 +33,7 @@ namespace {
   do {                                                                                           \
     cudaError_t err__ = (call);                                                                  \
     if (err__ != cudaSuccess) {                                                                  \
-      vx::fail("DFlash CUDA error at {}:{}: {} ({})", "dflash_drafter.cu", __LINE__,                        \
+      vx::fail("DFlash CUDA error at {}:{}: {} ({})", __FILE__, __LINE__,                        \
                cudaGetErrorString(err__), static_cast<int>(err__));                              \
     }                                                                                            \
   } while (0)

@@ -1,0 +1,43 @@
+{
+  "providers": {
+    "bxd": {
+      "name": "Local BXD",
+      "api": "openai-completions",
+      "baseUrl": "http://127.0.0.1:8080/v1",
+      "apiKey": "local-no-auth",
+      "models": [
+        {
+          "id": "muse-glimmer-uncensored",
+          "name": "Muse Glimmer 1.5 30B · 260K",
+          "contextWindow": 260000,
+          "maxTokens": 16384,
+          "input": [
+            "text"
+          ],
+          "reasoning": true,
+          "thinkingLevelMap": {
+            "off": "none",
+            "minimal": null,
+            "low": "low",
+            "medium": "medium",
+            "high": "high"
+          },
+          "samplingParams": {
+            "temperature": 0,
+            "parallel_tool_calls": false,
+            "bxd_pi_compact": true
+          },
+          "compat": {
+            "supportsStore": false,
+            "supportsDeveloperRole": false,
+            "supportsReasoningEffort": true,
+            "thinkingFormat": "openai",
+            "maxTokensField": "max_tokens",
+            "requiresNonNullAssistantContent": true,
+            "supportsStrictMode": false
+          }
+        }
+      ]
+    }
+  }
+}
