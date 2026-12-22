@@ -13,8 +13,8 @@ __device__ __forceinline__ float warp_reduce_max(float);
 // One CTA owns a single tree node and Heads adjacent query heads sharing a KV
 // head. Load each 4-byte KV lane once for the group. Retain the stock kernel's
 // 8 stripes, FP32 accumulation order, merge order, and explicit tree slots.
-template <int Heads, int Depth>
-static __global__ void __launch_bounds__(256) k_muse_q8_grouped(
+template <int Heads, int Depth, bool OneExp = false>
+static __global__ void __launch_bounds__(256, 2) k_muse_q8_grouped(
     const float* __restrict__ q, const int8_t* __restrict__ k, const int8_t* __restrict__ v,
     int rows, int prefix, float scale, bool sliding, int window, int ring,
     const int32_t* __restrict__ positions, const int32_t* __restrict__ slots,
@@ -69,7 +69,17 @@ static __global__ void __launch_bounds__(256) k_muse_q8_grouped(
 #pragma unroll
     for (int i = 0; i < Heads; ++i) {
       const float mm = fmaxf(mx[i], dot[i]);
-      const float a = __expf(mx[i] - mm), b = __expf(dot[i] - mm);
+      float a, b;
+      if constexpr (OneExp) {
+        // For finite logits the larger term is exp(0) = 1 exactly. The other
+        // exponent is always negative; preserve the eight FP32 reduction stripes.
+        const float u = __expf(-fabsf(mx[i] - dot[i]));
+        a = mx[i] >= dot[i] ? 1.f : u;
+        b = mx[i] >= dot[i] ? u : 1.f;
+      } else {
+        a = __expf(mx[i] - mm);
+        b = __expf(dot[i] - mm);
+      }
       const float w = b * __half2float(cell.sv);
       den[i] = den[i] * a + b;
       mx[i] = mm;
@@ -128,6 +138,14 @@ static __global__ void __launch_bounds__(256) k_muse_q8_grouped(
     reinterpret_cast<float4*>(out)[(m * QHeads + h + warp) * 32 + lane] =
         make_float4(y.x * inv, y.y * inv, y.z * inv, y.w * inv);
   }
+}
+
+inline bool use_muse_q8_one_exp() {
+  static const bool enabled = [] {
+    const char* value = std::getenv("BXD_Q8_ONE_EXP");
+    return value && value[0] == '1' && value[1] == '\0';
+  }();
+  return enabled;
 }
 
 inline bool use_muse_q8_grouped() {

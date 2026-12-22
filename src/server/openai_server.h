@@ -291,6 +291,14 @@ class OpenAIServer {
   vision::VisionEncoder* vision_encoder_ = nullptr;
   const tok::Tokenizer& tok_;
   ServerConfig cfg_;
+  bool keep_prefix_ = false, incremental_ = false;
+  std::mutex prefix_mu_;
+  tok::PromptPrefix prefix_;
+  std::atomic<uint64_t> prefix_hits_{0}, prefix_tokens_{0}, delta_bytes_{0};
+  std::atomic<uint64_t> graph_replays_{0}, replica_bytes_{0}, last_stream_bytes_{0}, completed_{0};
+  std::atomic<int> replica_layers_{0};
+  void publish_metrics();
+  std::vector<int32_t> encode_input(std::string_view text, const JsonValue& body, double& elapsed_ms);
 
   std::vector<int32_t> extra_eos_ids_;
   std::vector<int32_t> all_end_toks_;
@@ -299,7 +307,7 @@ class OpenAIServer {
   int32_t content_start_tok_id_ = -1;  // `<|message|>` on Muse Glimmer
   std::shared_ptr<const spec::VocabByteTrie> vocab_trie_;
 
-  // Text-only, per-engine cache. A hit is moved out of RAM, not duplicated on every turn.
+  // Text-only, per-engine cache. Incremental mode holds one clean backing image.
   struct RamKv {
     std::vector<int32_t> tokens;
     engine::KvLayout layout;
@@ -309,6 +317,8 @@ class OpenAIServer {
   };
   int select_kv(std::span<const int32_t> prompt, int resident);
   std::list<RamKv> ram_kv_;
+  RamKv* backing_ = nullptr; // cleared before eviction; splice keeps list nodes stable
+  size_t clean_rows_ = 0;
   size_t ram_budget_ = 0;
   std::atomic<uint64_t> ram_bytes_{0}, ram_hits_{0}, ram_saves_{0};
   std::mutex engine_mu_;

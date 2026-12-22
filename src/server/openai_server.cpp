@@ -2175,12 +2175,18 @@ bool bpe_cache_enabled() {
   return flag && std::string_view(flag) == "1";
 }
 
+bool opt_in(const char* key) {
+  const char* value = std::getenv(key);
+  return value && std::string_view(value) == "1";
+}
+
 std::vector<int32_t> encode_prompt(const tok::Tokenizer& tokenizer, std::string_view text,
-                                   const JsonValue& body, double& elapsed_ms) {
+                                   const JsonValue& body, double& elapsed_ms, tok::PromptPrefix* prefix) {
   const auto* use_cache = body.find("bxd_bpe_cache");
   const bool cache = bpe_cache_enabled() && !(use_cache && use_cache->is_bool() && !use_cache->b);
   const auto start = std::chrono::steady_clock::now();
-  auto tokens = tokenizer.encode_memoized(text, cache ? (text.size() >= 32768 ? 8192 : 1024) : 0);
+  auto tokens = tokenizer.encode_memoized(text, cache ? (text.size() >= 32768 ? 8192 : 1024) : 0,
+                                          false, true, prefix);
   elapsed_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
   return tokens;
 }
@@ -2404,6 +2410,26 @@ void expand_vision_placeholders(std::span<const int32_t> raw_prompt_ids,
   }
 }
 
+std::vector<int32_t> OpenAIServer::encode_input(std::string_view text, const JsonValue& body, double& ms) {
+  const auto* enabled = body.find("bxd_token_prefix");
+  if (!keep_prefix_ || (enabled && enabled->is_bool() && !enabled->b))
+    return encode_prompt(tok_, text, body, ms, nullptr);
+  std::lock_guard<std::mutex> guard(prefix_mu_);
+  auto tokens = encode_prompt(tok_, text, body, ms, &prefix_);
+  if (prefix_.reused) { ++prefix_hits_; prefix_tokens_ += prefix_.reused; }
+  return tokens;
+}
+
+void OpenAIServer::publish_metrics() {
+  // Copy mutable counters under engine_mu_; /health remains non-blocking during prefill.
+  const auto& stats = target_.stats();
+  graph_replays_ = stats.graph_replays;
+  replica_layers_ = stats.replica_layers;
+  replica_bytes_ = stats.replica_bytes;
+  last_stream_bytes_ = stats.last_stream_bytes;
+  ++completed_;
+}
+
 OpenAIServer::OpenAIServer(engine::HybridDenseEngine& target,
                            engine::HybridDenseEngine* companion_drafter,
                            spec::DFlashDrafter* dflash_drafter,
@@ -2427,10 +2453,12 @@ OpenAIServer::OpenAIServer(engine::HybridDenseEngine& target,
   const auto fam = target_.spec().family;
   if (fam == model::Family::MuseGlimmer && !companion_drafter_ && !vision_encoder_ &&
       target_.uses_int8_kv() && cfg_.host == "127.0.0.1") {
+    keep_prefix_ = opt_in("BXD_TOKEN_PREFIX");
+    incremental_ = opt_in("BXD_INCREMENTAL_KV");
     if (const char* value = std::getenv("BXD_RAM_KV_MIB")) {
       char* end = nullptr;
       const long mb = std::strtol(value, &end, 10);
-      if (end != value && !*end && mb > 0 && mb <= 8192) ram_budget_ = size_t(mb) << 20;
+      if (end != value && !*end && mb > 0 && mb <= 16384) ram_budget_ = size_t(mb) << 20;
     }
   }
   auto add_eos = [&](std::string_view s) {
@@ -2675,6 +2703,24 @@ void OpenAIServer::handle_client(uintptr_t sock_handle) {
     jw.key("ram_kv_hits").value(ram_hits_.load());
     jw.key("ram_kv_saves").value(ram_saves_.load());
     const auto& split = target_.split_plan();
+    jw.key("prefill_batch").value(target_.stats().prefill_batch);
+    jw.key("kv_mib").value(int(split.kv_cache_vram_bytes >> 20));
+    jw.key("vram_budget_mib").value(int(split.usable_vram_budget >> 20));
+    jw.key("dynamic_ffn").value(target_.stats().dynamic_ffn);
+    jw.key("q8_one_exp").value(target_.stats().one_exp);
+    jw.key("kv_tail_split_layers").value(target_.stats().tail_split_layers);
+    jw.key("balanced_kv").value(split.balanced_kv);
+    jw.key("dma_ahead").value(target_.stats().dma_ahead);
+    jw.key("ffn_replica_mib").value(int(replica_bytes_.load() >> 20));
+    jw.key("ffn_replica_layers").value(replica_layers_.load());
+    jw.key("last_step_stream_mib").value(int(last_stream_bytes_.load() >> 20));
+    jw.key("graph_replays").value(graph_replays_.load());
+    jw.key("token_prefix").value(keep_prefix_);
+    jw.key("prefix_hits").value(prefix_hits_.load());
+    jw.key("prefix_tokens").value(prefix_tokens_.load());
+    jw.key("incremental_kv").value(incremental_);
+    jw.key("kv_delta_saved_bytes").value(delta_bytes_.load());
+    jw.key("completed").value(completed_.load());
     jw.key("ffn_dma_mib").value(static_cast<int>(split.host_pinned_dma_bytes >> 20));
     jw.key("ffn_dma_layers").value(static_cast<int>(std::count_if(split.layers.begin(), split.layers.end(),
         [](const auto& layer) { return layer.dma_ffn_blocks128 > 0; })));
@@ -3011,7 +3057,7 @@ void OpenAIServer::handle_chat_completions(uintptr_t sock_handle, const std::str
   const std::string formatted_prompt =
       format_chat_messages(target_.spec().family, messages, fmt_opts, &muse_init_chan);
   double tokenize_ms = 0.0;
-  const std::vector<int32_t> raw_prompt_ids = encode_prompt(tok_, formatted_prompt, body, tokenize_ms);
+  const std::vector<int32_t> raw_prompt_ids = encode_input(formatted_prompt, body, tokenize_ms);
   if (raw_prompt_ids.empty()) {
     send_json_error(csock, 400, "Bad Request", "Encoded prompt is empty");
     return;
@@ -3312,6 +3358,7 @@ void OpenAIServer::handle_chat_completions(uintptr_t sock_handle, const std::str
   }
 
   res.tokenize_ms = tokenize_ms;
+  publish_metrics();
   // Record exact committed KV token sequence `[0 .. res.committed_kv_len)` for subsequent multi-turn requests!
   if (res.committed_kv_len > 0) {
     cached_kv_tokens_.reserve(prompt_ids.size() + res.tokens.size());
@@ -3554,7 +3601,7 @@ void OpenAIServer::handle_text_completions(uintptr_t sock_handle, const std::str
   }
 
   double tokenize_ms = 0.0;
-  const std::vector<int32_t> prompt_ids = encode_prompt(tok_, prompt_text, body, tokenize_ms);
+  const std::vector<int32_t> prompt_ids = encode_input(prompt_text, body, tokenize_ms);
   if (prompt_ids.empty()) {
     send_json_error(csock, 400, "Bad Request", "Encoded prompt is empty");
     return;
@@ -3663,6 +3710,7 @@ void OpenAIServer::handle_text_completions(uintptr_t sock_handle, const std::str
   }
 
   res.tokenize_ms = tokenize_ms;
+  publish_metrics();
   if (res.committed_kv_len > 0) {
     cached_kv_tokens_.assign(prompt_ids.begin(), prompt_ids.end());
     cached_kv_tokens_.insert(cached_kv_tokens_.end(), res.tokens.begin(), res.tokens.end());

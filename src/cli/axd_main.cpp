@@ -1,3 +1,4 @@
+// Modified for spgsroot/bxd-muse; based on BlackwellXceed-Dense v0.1.1. See NOTICE.
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -1560,6 +1561,19 @@ int cmd_serve(int argc, char** argv) {
   axd::plan::PlanOptions popts;
   popts.max_context = max_ctx;
   popts.spec_window_m = srv_cfg.default_spec_window;
+  if (bound.spec.family == axd::model::Family::MuseGlimmer && kv_q8 && mmproj_path.empty()) {
+    auto setting = [](const char* name, long maxval) {
+      const char* text = std::getenv(name);
+      if (!text || !*text) return 0;
+      char* end = nullptr;
+      const long n = std::strtol(text, &end, 10);
+      if (*end || n < 0 || n > maxval) vx::fail("Invalid {}", name);
+      return int(n);
+    };
+    popts.prefill_batch = setting("BXD_PREFILL_BATCH", 1024);
+    popts.balance_kv = setting("BXD_KV_BALANCE", 1) != 0;
+    popts.budget_ceiling = uint64_t(setting("BXD_PLAN_MIB", 131072)) << 20;
+  }
   popts.kv_fp8_or_q8 = kv_q8;
   popts.drafter_vram_bytes = drafter_vram_reserve;
   popts.vision_vram_bytes = vision_vram_reserve;

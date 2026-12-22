@@ -43,6 +43,17 @@ struct VocabConfig {
 
 VocabConfig load_vocab_from_gguf(const vx::gguf::ModelFiles& mf);
 
+// Optional, bound to one tokenizer and serialized by its caller. Every reusable
+// checkpoint follows a complete special token, never an arbitrary byte or BPE merge.
+struct PromptPrefix {
+  struct Checkpoint { size_t bytes, tokens; };
+  std::vector<Checkpoint> cuts;
+  std::string text;
+  std::vector<int32_t> ids;
+  const void* owner = nullptr;
+  size_t reused = 0;
+};
+
 class Tokenizer {
  public:
   explicit Tokenizer(VocabConfig cfg);
@@ -55,7 +66,8 @@ class Tokenizer {
   std::vector<int32_t> encode(std::string_view text, bool add_bos_override = false, bool parse_special = true) const;
   // Per-call memoization after o200k splitting; no shared strings or state between requests.
   std::vector<int32_t> encode_memoized(std::string_view text, size_t slots,
-                                        bool add_bos_override = false, bool parse_special = true) const;
+                                        bool add_bos_override = false, bool parse_special = true,
+                                        PromptPrefix* prefix = nullptr) const;
   std::string decode(const std::vector<int32_t>& ids, bool skip_special = false) const;
   std::string token_to_bytes(int32_t id) const;
 

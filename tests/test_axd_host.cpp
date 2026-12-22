@@ -189,6 +189,12 @@ void test_dual_tokenizer() {
                  "o200k BPE cache changed IDs on collision, output growth or special boundaries");
     }
   }
+  axd::tok::PromptPrefix memo;
+  for (const std::string& sample : {text, text, text+"a", text.substr(0, text.size()-123)+"bc", std::string(5000, 'a'), text}) {
+    const auto full = muse.encode(sample);
+    AXD_EXPECT(muse.encode_memoized(sample, 1024, false, true, &memo) == full, "prefix checkpoint changed token IDs");
+    if (sample.size() == text.size()+1) AXD_EXPECT(memo.reused > 0, "prefix cache not exercised");
+  }
   std::printf(" [PASS] Dual-mode Tokenizer (Gemma 4 SentencePiece + Llama/Qwen Byte-BPE)\n");
 }
 
@@ -838,6 +844,52 @@ void test_blackwell_nvfp4_mxfp_and_planner() {
       static_cast<uint32_t>(vx::GgmlType::VTQ_T3P5),
       static_cast<uint32_t>(vx::GgmlType::GGML_NVFP4));
   const auto hw_5060ti_win = axd::plan::make_preset_card("rtx5060ti-16g-win");
+  {
+    axd::plan::PlanOptions tuned;
+    tuned.max_context = 260000; tuned.drafter_vram_bytes = 1461ull<<20;
+    const auto base = axd::plan::build_split_plan(win16_spec, hw_5060ti_win, tuned);
+    tuned.budget_ceiling = base.usable_vram_budget - (64ull<<20);
+    tuned.prefill_batch = 1024;
+    const auto big = axd::plan::build_split_plan(win16_spec, hw_5060ti_win, tuned);
+    AXD_EXPECT(big.workspace_vram_bytes > base.workspace_vram_bytes && big.kv_cache_vram_bytes > base.kv_cache_vram_bytes &&
+               big.usable_vram_budget == tuned.budget_ceiling && big.total_vram_used_bytes <= big.usable_vram_budget, "prefill charge and budget");
+    tuned.budget_ceiling = 32768ull<<20;
+    AXD_EXPECT(axd::plan::build_split_plan(win16_spec, hw_5060ti_win, tuned).usable_vram_budget == base.usable_vram_budget, "guard bypass");
+    tuned.prefill_batch = 513;
+    bool refused = false;
+    try { (void)axd::plan::build_split_plan(win16_spec, hw_5060ti_win, tuned); } catch (const std::exception&) { refused = true; }
+    AXD_EXPECT(refused, "invalid batch must fail closed");
+    tuned.balance_kv = true;
+    int balanced_count = 0;
+    for (int batch : {512, 768, 1024}) for (int budget = 13200; budget <= 15100; budget += 13) {
+      tuned.prefill_batch = batch;
+      tuned.budget_ceiling = uint64_t(budget) << 20;
+      const auto layout = axd::plan::build_split_plan(win16_spec, hw_5060ti_win, tuned);
+      AXD_EXPECT(layout.total_vram_used_bytes <= layout.usable_vram_budget, "layout crossed physical guard");
+      AXD_EXPECT(layout.static_ffn_vram_bytes + layout.host_pinned_dma_bytes == win16_spec.bytes_ffn_total,
+                 "missing FFN bytes");
+      if (!layout.balanced_kv) continue;
+      ++balanced_count;
+      int spills = 0;
+      for (const auto& layer : layout.layers) {
+        AXD_EXPECT(layer.vram_ffn_blocks128 + layer.dma_ffn_blocks128 == layer.total_ffn_blocks128,
+                   "FFN row coverage");
+        if (!layer.dma_ffn_blocks128) continue;
+        ++spills;
+        const auto bytes = win16_spec.layer_ffn_bytes[layer.layer_idx] / layer.total_ffn_blocks128 * layer.dma_ffn_blocks128;
+        AXD_EXPECT(bytes * 2 + (4ull << 20) <= layout.dma_pingpong_vram_bytes && bytes + 320 <= 256ull*(260000-5120),
+                   "FFN slab must fit both ping-pong and KV banks");
+      }
+      AXD_EXPECT(spills == 26, "one spill per global bank");
+    }
+    AXD_EXPECT(balanced_count > 0, "balanced layout not exercised");
+#if defined(AXD_HAVE_CUDA)
+    axd::engine::KvLayout a,b; a.incremental=b.incremental=true;
+    a.add(nullptr,5200*256,256); b.add(nullptr,8100*256,256);
+    AXD_EXPECT(a.compatible(b) && a.bytes==8192*256, "append-only KV pitch changed within bucket");
+    b.add(nullptr,72); AXD_EXPECT(!a.compatible(b), "incompatible region list reused");
+#endif
+  }
   axd::plan::PlanOptions po;
   po.max_context = 32768;
   po.drafter_vram_bytes = 1380ull * 1024 * 1024;

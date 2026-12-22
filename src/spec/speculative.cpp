@@ -847,7 +847,9 @@ SpecResult generate_speculative(engine::HybridDenseEngine& target,
     if (companion_drafter) companion_drafter->truncate_kv(reuse_n);
     if (dflash_drafter) dflash_drafter->truncate_kv(reuse_n);
   } else {
-    target.reset_kv();
+    // A logical reset does not touch physical KV rows. Keep still-valid cached
+    // weights; each write and restore invalidates the affected ranges separately.
+    target.reset_kv(false);
     if (companion_drafter) companion_drafter->reset_kv();
     if (dflash_drafter) dflash_drafter->reset_kv();
   }

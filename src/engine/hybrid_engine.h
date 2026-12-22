@@ -58,6 +58,11 @@ struct EngineStats {
   uint64_t decode_tokens = 0;
   double decode_ms = 0.0;
   int pf_pinned_layers = 0;
+  int prefill_batch = 0;
+  int replica_layers = 0;
+  bool dynamic_ffn = false, dma_ahead = false, one_exp = false;
+  int tail_split_layers = 0;
+  uint64_t graph_replays = 0, replica_bytes = 0, last_stream_bytes = 0;
   int tail_layers = 0;
   int tail_full_until = 0;
   int tail_last_until = 0;
@@ -89,19 +94,31 @@ using PrefillTapCallback = std::function<void(const uint16_t* d_taps_bf16, int s
 // Process-local view: storage addresses are stable for the owning engine's lifetime.
 // Only use between requests with the server's engine mutex held, never serialize it.
 struct KvLayout {
-  struct Region { void* device; size_t bytes; };
+  struct Region { void* device; size_t bytes, pitch, stride; };
   std::vector<Region> regions;
   size_t bytes = 0;
   int min_reusable = 1;
-  void add(void* device, size_t n) {
-    regions.push_back({device, n});
-    bytes += n;
+  bool incremental = false;
+  // Only global append-only matrices get a stride; always copy SWA and DFlash in full.
+  void add(void* device, size_t n, size_t stride = 0) {
+    const size_t block = incremental ? stride * 4096 : 0;
+    const size_t pitch = block ? ((n + block - 1) / block) * block : n;
+    regions.push_back({device, n, pitch, stride});
+    bytes += pitch;
+  }
+  bool compatible(const KvLayout& old) const {
+    if (!incremental || !old.incremental || regions.size() != old.regions.size()) return false;
+    for (size_t i = 0; i < regions.size(); ++i) {
+      const auto& a = regions[i]; const auto& b = old.regions[i];
+      if (a.device != b.device || a.pitch != b.pitch || a.stride != b.stride) return false;
+    }
+    return true;
   }
   void ring(int peak, int capacity, int window) {
     if (peak > capacity && peak - capacity + window - 1 > min_reusable)
       min_reusable = peak - capacity + window - 1;
   }
-  void copy(int gpu, uint8_t* host, bool restore) const;
+  size_t copy(int gpu, uint8_t* host, bool restore, size_t clean_rows = 0) const;
 };
 
 class HybridDenseEngine {
@@ -113,7 +130,8 @@ class HybridDenseEngine {
   HybridDenseEngine(const HybridDenseEngine&) = delete;
   HybridDenseEngine& operator=(const HybridDenseEngine&) = delete;
 
-  void reset_kv();
+  void refresh_ffn_cache(); // only between requests with engine_mu_ held
+  void reset_kv(bool discard_weights = true);
   void truncate_kv(int new_seq_len);
   bool can_reuse_kv_prefix(int prefix_len) const;
   int seq_len() const;

@@ -1,3 +1,4 @@
+// Modified for spgsroot/bxd-muse; based on BlackwellXceed-Dense v0.1.1. See NOTICE.
 #pragma once
 // 3-Way + VRAM-Gated GeGLU Sparse Hybrid Split Planner for AmpereXceed-Dense v0.2 (`sm_86` / `sm_80`).
 //
@@ -46,6 +47,9 @@ struct PlanOptions {
   bool enable_cpu_avx2_overlap = true;
   // Runtime GeGLU Gate-Driven Sparsity on CPU-spilled FFN neurons (`0.0` = 100% dense lossless; e.g. `0.60` = skip 60% near-zero GeGLU channels -> keep top 40% active!):
   double cpu_geglu_skip_ratio = 0.0;
+  bool balance_kv = false;      // Muse: target one FFN spill per global K or V bank
+  int prefill_batch = 0;        // 0 = upstream automatic sizing
+  uint64_t budget_ceiling = 0; // reproducible splits; never overrides free memory or guard
 };
 
 struct LayerSlicePlan {
@@ -84,6 +88,7 @@ struct SplitPlan {
   uint64_t host_avx2_active_bytes = 0;      // Active CPU bytes actually read per step after GeGLU cold-neuron skip!
   uint64_t host_embd_ple_bytes = 0;
 
+  bool balanced_kv = false;
   int attn_layers_in_vram = 0;
   double ffn_vram_ratio = 0.0;
   double ffn_dma_ratio = 0.0;
@@ -103,6 +108,8 @@ struct SplitPlan {
   std::vector<LayerSlicePlan> layers;
 };
 
+// Physical free VRAM on Windows. Zero means unavailable; do NOT substitute WDDM quota.
+uint64_t physical_free_vram(std::string_view pci_bus_id, int fallback_gpu_idx);
 HardwareEnvelope envelope_from_probe(const vx::probe::Result& pr, int gpu_idx = 0);
 HardwareEnvelope make_preset_card(std::string_view card_slug);
 SplitPlan build_split_plan(const model::DenseModelSpec& model, const HardwareEnvelope& hw, const PlanOptions& opts);

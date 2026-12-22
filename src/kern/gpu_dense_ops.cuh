@@ -1997,13 +1997,18 @@ inline void launch_flash_attention(
   if constexpr (KV_INT8) {
     if (cached_cc == 12 && cached_cc_min == 0 && head_dim == 128 && n_head == 32 && n_head_kv == 2 &&
         softcap == 0.f && M >= 1 && M <= 32 && (!is_sliding || kv_ring_cap >= 8) && use_muse_q8_grouped()) {
-      auto launch = [&]<int Heads, int Depth>() {
-        k_muse_q8_grouped<Heads, Depth><<<dim3(32 / Heads, M), 256, 0, stream>>>(
+      auto launch = [&]<int Heads, int Depth, bool OneExp = false>() {
+        k_muse_q8_grouped<Heads, Depth, OneExp><<<dim3(32 / Heads, M), 256, 0, stream>>>(
             d_q, static_cast<const int8_t*>(d_k_cache), static_cast<const int8_t*>(d_v_cache),
             M, prefix_len, attn_scale, is_sliding, sliding_window, kv_ring_cap, d_positions,
             d_kv_slots, d_tree_mask, d_attn_out, d_k_scale, d_v_scale, d_prefix_len_ptr);
       };
-      if (M >= 13) launch.template operator()<4, 4>();
+      if (use_muse_q8_one_exp()) {
+        if (M >= 13) launch.template operator()<4, 8, true>();
+        else if (M >= 5) launch.template operator()<2, 6, true>();
+        else if (M == 1) launch.template operator()<1, 10, true>();
+        else launch.template operator()<1, 8, true>();
+      } else if (M >= 13) launch.template operator()<4, 4>();
       else if (M >= 5) launch.template operator()<2, 4>();
       else launch.template operator()<1, 8>();
       return;

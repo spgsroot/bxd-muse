@@ -1,3 +1,4 @@
+// Modified for spgsroot/bxd-muse; based on BlackwellXceed-Dense v0.1.1. See NOTICE.
 #include "plan/dense_planner.h"
 
 #include <algorithm>
@@ -16,13 +17,11 @@
 
 namespace axd::plan {
 
-namespace {
-
 // On Windows WDDM, `cudaMemGetInfo` reports per-process virtual WDDM quota even when other desktop
 // processes hold 2+ GiB of physical GDDR, risking silent WDDM paging over PCIe.
 // Querying `nvml.dll` via PCI bus ID (`nvmlDeviceGetHandleByPciBusId_v2`) returns the TRUE physical
 // free GDDR for the exact CUDA device (never mixing up CUDA vs NVML ordinals) and cleanly shuts down NVML.
-uint64_t query_nvml_physical_free_vram(std::string_view pci_bus_id, int fallback_gpu_idx) {
+uint64_t physical_free_vram(std::string_view pci_bus_id, int fallback_gpu_idx) {
 #if defined(_WIN32)
   struct NvmlMemory {
     unsigned long long total;
@@ -74,8 +73,6 @@ uint64_t query_nvml_physical_free_vram(std::string_view pci_bus_id, int fallback
   return 0;
 #endif
 }
-
-}  // namespace
 
 HardwareEnvelope envelope_from_probe(const vx::probe::Result& pr, int gpu_idx) {
   HardwareEnvelope env;
@@ -159,7 +156,7 @@ HardwareEnvelope envelope_from_probe(const vx::probe::Result& pr, int gpu_idx) {
     env.is_wddm = (g.driver_model == "WDDM");
     env.vram_total_bytes = g.vram_total;
     env.vram_free_bytes = g.vram_free > 0 ? g.vram_free : static_cast<uint64_t>(g.vram_total * 0.94);
-    const uint64_t nvml_free = query_nvml_physical_free_vram(g.pci_bus_id, g.index);
+    const uint64_t nvml_free = physical_free_vram(g.pci_bus_id, g.index);
     if (nvml_free > 0 && nvml_free < env.vram_free_bytes) {
       env.vram_free_bytes = nvml_free;
     }
@@ -360,6 +357,10 @@ SplitPlan build_split_plan(const model::DenseModelSpec& m, const HardwareEnvelop
   const uint64_t cap_total = (hw.vram_total_bytes > margin) ? (hw.vram_total_bytes - margin) : 0;
   const uint64_t free_safe = (hw.vram_free_bytes > margin) ? (hw.vram_free_bytes - margin) : (hw.vram_free_bytes / 2);
   p.usable_vram_budget = std::min(cap_total, free_safe);
+  if (opts.budget_ceiling) p.usable_vram_budget = std::min(p.usable_vram_budget, opts.budget_ceiling);
+  if (opts.prefill_batch && (m.family != model::Family::MuseGlimmer || opts.prefill_batch < 512 ||
+      opts.prefill_batch > 1024 || opts.prefill_batch % 256)) vx::fail("Invalid Muse prefill batch");
+  const int batch = opts.prefill_batch ? opts.prefill_batch : 512;
 
   // 2. Exact KV Cache sizing matching HybridDenseEngine allocations (`2 * kv_dim` per layer, SWA ring + prefill/spec margin).
   const double elem_bytes = opts.kv_fp8_or_q8 ? 1.03125 : 2.0;
@@ -375,7 +376,7 @@ SplitPlan build_split_plan(const model::DenseModelSpec& m, const HardwareEnvelop
     // HybridDenseEngine allocates `sliding_window + 512 + spec_pad` for SWA layers and `ctx + spec_pad` for Global layers,
     // with separate K and V buffers (even when k_eq_v is true, until single-buffer unified KV is implemented).
     const int eff_tokens = ls.is_sliding
-                               ? (ls.sliding_window + 512 + spec_pad)
+                               ? (ls.sliding_window + batch + spec_pad)
                                : (ctx + spec_pad);
     kv_opt += static_cast<uint64_t>(std::ceil(static_cast<double>(eff_tokens) * 2.0 * ls.kv_dim() * elem_bytes));
   }
@@ -385,7 +386,9 @@ SplitPlan build_split_plan(const model::DenseModelSpec& m, const HardwareEnvelop
   // 3. Exact Activation + Prefill/DMA Staging Workspace (accounts for 512-token prefill buffers + 2-slot prefill/DMA ping-pong!).
   uint64_t max_l_ffn = 0;
   for (uint64_t fb : m.layer_ffn_bytes) max_l_ffn = std::max(max_l_ffn, fb);
-  const uint64_t base_ws = 264ull * 1024 * 1024 + opts.vision_vram_bytes;
+  // Charge the Muse activations, tap and scratch growth before assigning FFN blocks.
+  const uint64_t extra = batch > 512 ? (uint64_t(batch - 512) << 19) + (96ull << 20) : 0;
+  const uint64_t base_ws = (264ull << 20) + opts.vision_vram_bytes + extra;
   p.drafter_vram_bytes = (opts.spec_window_m > 1) ? opts.drafter_vram_bytes : 0;
   const uint64_t all_vram_needed = p.kv_cache_vram_bytes + base_ws + p.drafter_vram_bytes +
                                    m.bytes_head + m.bytes_norms + m.bytes_attn_total + m.bytes_ffn_total;
@@ -619,6 +622,47 @@ SplitPlan build_split_plan(const model::DenseModelSpec& m, const HardwareEnvelop
         --lp.dma_ffn_blocks128;
         --dma_blks_sum;
         p.host_pinned_dma_bytes -= b_per_blk;
+      }
+    }
+  }
+
+  // Optional Muse layout: one aligned FFN slab per global K/V bank. This avoids
+  // an early cutoff from 2 slabs in one bank and keeps half the FFNs unsplit.
+  // Re-solve the two ping-pong buffers at the new slab size; never borrow guard bytes.
+  if (opts.balance_kv && m.family == model::Family::MuseGlimmer && opts.kv_fp8_or_q8 &&
+      m.n_layer == 52 && opts.max_context >= 120000 && p.attn_layers_in_vram == m.n_layer &&
+      !allow_cpu_ffn && !cpu_blks_sum && dma_blks_sum && opts.enable_pcie_dma_overlap) {
+    constexpr int banks = 26;
+    const auto block = m.bytes_ffn_total / total_blocks_all;
+    bool uniform = block && m.bytes_ffn_total == block * total_blocks_all;
+    for (int l = 0; l < m.n_layer; ++l) {
+      const auto& layer = m.layers[l];
+      uniform &= layer.is_sliding == (l % 4 != 3) && layer.kv_dim() == 256 &&
+                 layer.n_ff == m.layers[0].n_ff && m.layer_ffn_bytes[l] == block * p.layers[l].total_ffn_blocks128;
+    }
+    const uint64_t room = p.static_ffn_vram_bytes + p.dma_pingpong_vram_bytes + rem_vram;
+    constexpr uint64_t overhead = 4ull << 20;
+    if (uniform && m.bytes_ffn_total > room) {
+      const auto deficit = (m.bytes_ffn_total + overhead - room + block - 1) / block;
+      const auto largest = (deficit + banks - 3) / (banks - 2);
+      const auto spill = deficit + 2 * largest;
+      const auto limit = static_cast<uint64_t>(opts.max_context - 5120) * 256;
+      if (spill >= banks && largest < static_cast<uint64_t>(p.layers[0].total_ffn_blocks128) &&
+          largest * block + 320 <= limit) {
+        // Spread across local layers; preserve all global FFNs and exact block coverage.
+        for (int l = 0; l < m.n_layer; ++l) {
+          auto& lp = p.layers[l];
+          const int i = l / 2;
+          lp.dma_ffn_blocks128 = l % 2 ? 0 : int((i + 1) * spill / banks - i * spill / banks);
+          lp.vram_ffn_blocks128 = lp.total_ffn_blocks128 - lp.dma_ffn_blocks128;
+        }
+        dma_blks_sum = static_cast<int64_t>(spill);
+        vram_blks_sum = total_blocks_all - dma_blks_sum;
+        p.host_pinned_dma_bytes = spill * block;
+        p.static_ffn_vram_bytes = m.bytes_ffn_total - p.host_pinned_dma_bytes;
+        p.dma_pingpong_vram_bytes = 2 * largest * block + overhead;
+        p.workspace_vram_bytes = base_ws + p.dma_pingpong_vram_bytes;
+        p.balanced_kv = true;
       }
     }
   }
