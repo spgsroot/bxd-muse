@@ -18,7 +18,11 @@ To build from source instead, run `./build-linux.sh` with CMake, GCC 13, Ninja a
 
 ## Windows
 
-Use the [Windows release](https://github.com/spgsroot/bxd-muse/releases/tag/windows-v1.0.0). Extract the ZIP, put the GGUFs under `models/` and run `Start-BXD.cmd`. For a smaller window, run `Start-BXD.cmd 200000`. Windows source is pinned by `windows-v1.0.0`. Linux-only experimental flags are not part of that tag.
+Use the [Windows release](https://github.com/spgsroot/bxd-muse/releases/tag/windows-v1.1.0). Extract the ZIP, put the GGUFs under `models/` and run `Start-BXD.cmd`. For a smaller window, run `Start-BXD.cmd 200000`. Windows source is on `windows`, pinned by `windows-v1.1.0`. `main` remains the Linux engine. The Windows 260K launcher enables incremental KV, prompt checkpoints and opportunistic FFN replicas. RAM KV is capped at 16 GiB on demand, not preallocated. `Inference-Mode.ps1` only previews potential application closures unless you pass `-Apply`.
+
+## Terminal dashboard
+
+Run `python3 -B benchmarks/dashboard.py` in the repository or extract the [standalone ZIP](https://github.com/spgsroot/bxd-muse/releases/download/windows-v1.1.0/BXD-Muse-Dashboard.zip). Windows users can open `Dashboard.cmd`. Python 3.11+, no packages, no GPU or server required. Labels are in Russian. Press 1–9 or 0 to switch pages, M for metric, B for baseline, T for target, D for percentage changes, L for optional local health, Q to quit. Use `--plain`, `--all`, `--json` or `--check` for non-interactive use. The main Windows series compares the upstream binary, GQA/RAM KV, FFN/graphs, 1.0 and 1.1 on the same 260K synthetic workloads. Median decode at 258.6K: 17.93 → 53.11 tokens/s. First read: 228.74 → 194.25 seconds. Only 10/24 warm answers matched verbatim despite both profiles passing all 24 content checks. Different output lengths and device layouts matter.
 
 ## Client and privacy
 

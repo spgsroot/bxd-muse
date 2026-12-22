@@ -2,14 +2,34 @@
 
 **C++20 / CUDA inference for Muse Glimmer 1.5 30B on a 16 GB Blackwell GPU.** Local OpenAI-compatible API, DFlash 2, reusable RAM KV snapshots, Windows and Ubuntu packages. Independent downstream build of [BlackwellXceed-Dense 0.1.1](https://github.com/wjsghk7664/BlackwellXceed-Dense/tree/v0.1.1), not an official model release.
 
-[Ubuntu release](https://github.com/spgsroot/bxd-muse/releases/tag/v1.0.0) · [Windows release](https://github.com/spgsroot/bxd-muse/releases/tag/windows-v1.0.0) · [English guide](docs/english.md) · [Pi Muse Lite](https://github.com/spgsroot/pi-muse-lite)
+[Ubuntu release](https://github.com/spgsroot/bxd-muse/releases/tag/v1.0.0) · [Windows release](https://github.com/spgsroot/bxd-muse/releases/tag/windows-v1.1.0) · [English guide](docs/english.md) · [Pi Muse Lite](https://github.com/spgsroot/pi-muse-lite)
+
+## Сравнение производительности в терминале
+
+[Скачать дашборд отдельно](https://github.com/spgsroot/bxd-muse/releases/download/windows-v1.1.0/BXD-Muse-Dashboard.zip) · [Инструкция](docs/dashboard.md) · [Данные и методика](benchmarks/README.md)
+
+Откройте `Dashboard.cmd` на Windows или запустите `python3 -B benchmarks/dashboard.py`. Нужен только Python 3.11+. Для просмотра не требуются CUDA, веса, сервер или доступ в интернет. `1–0` — разделы, `M` — метрика, `B` — база, `T` — цель, `D` — проценты, `?` — помощь. Можно импортировать результат собственного прогона и отдельно включить счётчики локального `/health`.
+
+**Windows · медиана генерации, ток/с**. Одинаковые веса Win16G и окно 260K на RTX 5070 Ti, KV Q8, DFlash 2 × 16, `--no-relax`. Первый столбец результатов — исходный BXD 0.1.1 без патчей, не предыдущая версия Muse. Сравнение полных профилей, включая разные батчи и распределение FFN.
+
+| Ввод | BXD 0.1.1 | GQA + RAM KV | + FFN и CUDA Graph | Muse 1.0 | Muse 1.1 |
+|---|---:|---:|---:|---:|---:|
+| 178 | 221,81 | 243,90 | 352,60 | 352,98 | 371,80 |
+| 8,6K | 119,95 | 139,72 | 167,92 | 170,38 | 184,91 |
+| 30,7K | 74,46 | 99,12 | 119,55 | 124,96 | 131,77 |
+| 118,6K | 34,25 | 67,07 | 70,42 | 77,20 | 87,42 |
+| 258,6K | 17,93 | 40,46 | 40,89 | 46,62 | 53,11 |
+
+На 24 прогретых запроса ушло 154,01 → 63,93 с. Первое чтение 258 602 токенов: 228,74 → 194,25 с (один замер на профиль). Все 24 пары прошли функциональную проверку, в 10 из них текст совпал дословно. Ответы различаются по длине. На 118,6K медианная полная задержка 1.1 оказалась на 8,3% выше, чем у Muse 1.0, несмотря на более высокую скорость генерации. В дашборде также доступны результаты 16 профилей настройки, проверки KV, микроизмерения Q8, Linux/WSL2 и Pi.
 
 ## Какую версию скачать
 
 | Платформа | Сборка | Документация |
 |---|---|---|
 | Ubuntu Server 24.04 x86-64 | [TAR.GZ и SHA-256](https://github.com/spgsroot/bxd-muse/releases/tag/v1.0.0) · `main` | [Сборка, systemd, автотюнинг, SSH](START-RU.md) |
-| Windows x64 | [ZIP и SHA-256](https://github.com/spgsroot/bxd-muse/releases/tag/windows-v1.0.0) · [точный тег исходников](https://github.com/spgsroot/bxd-muse/tree/windows-v1.0.0) | [Лаунчер и сборка](docs/windows.md) |
+| Windows x64 | [ZIP и SHA-256](https://github.com/spgsroot/bxd-muse/releases/tag/windows-v1.1.0) · [точный тег исходников](https://github.com/spgsroot/bxd-muse/tree/windows-v1.1.0) | [Лаунчер и сборка](docs/windows.md) |
+
+**`main` содержит Linux-движок и общий дашборд.** Для Windows 1.1 используйте ветку [windows](https://github.com/spgsroot/bxd-muse/tree/windows) или тег `windows-v1.1.0`. Релиз Ubuntu 1.0 и исторические теги не изменены.
 
 Проверено на RTX 5070 Ti 16 ГБ, Ryzen 7 9700X, 32 ГБ RAM. Бинарники собраны для `sm_120a` с CUDA 13.0.2. Нужен совместимый драйвер. В самом Git только исходники и тестовые данные: скачивайте приложенные файлы релиза, не автоматически созданный архив **Source code**, если не хотите компилировать.
 
@@ -60,7 +80,7 @@ curl -fsS http://127.0.0.1:8080/v1/chat/completions \
 ## Что изменено относительно upstream
 
 - **Декодирование:** специализированное Q8 GQA, точный индекс N-грамм для трёх этапов DFlash, повторное использование буфера черновика.
-- **Память:** снимки основной модели и DFlash в RAM, временное размещение копий FFN в ещё свободных строках глобального KV. В Linux-версии добавлены инкрементальная запись снимков и кеш совпавшей части токенизированного префикса.
+- **Память:** снимки основной модели и DFlash в RAM, временное размещение копий FFN в ещё свободных строках глобального KV. Инкрементальная запись и кеш токенизированного префикса доступны на Linux и Windows 1.1. На Windows 1.1 добавлены динамические копии FFN, размещение по банкам KV, опережающая очередь DMA и до 16 ГиБ снимков по мере необходимости.
 - **Профилирование:** отдельные счётчики токенизации, поиска, принятия черновиков и попаданий KV. `python3 deploy/muse.py monitor --interval 3` для работающего Linux-сервера.
 - **Эксперименты:** размер батча, упреждающая загрузка FlashAttention, адаптивное окно проверки, CUDA Graph с DMA, гибридный KV. Доступность опции не означает выигрыш на каждом GPU.
 
