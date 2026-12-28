@@ -4,6 +4,8 @@
 
 [Ubuntu release](https://github.com/spgsroot/bxd-muse/releases/tag/v1.0.0) · [Windows release](https://github.com/spgsroot/bxd-muse/releases/tag/windows-v1.1.0) · [English guide](docs/english.md) · [Pi Muse Lite](https://github.com/spgsroot/pi-muse-lite)
 
+**Linux 300K на RTX 5070 Ti 16 ГБ:** [исходники](https://github.com/spgsroot/bxd-muse/tree/linux-300k) · [сборка, профиль памяти и замеры](https://github.com/spgsroot/bxd-muse/blob/linux-300k/docs/linux-300k.md). Отдельная ветка на базе 1.1 с динамическими копиями FFN на Linux и оптимизациями `top_p` и JSON Schema. В готовые релизы ниже эти изменения не входят.
+
 ## Сравнение производительности в терминале
 
 [Скачать дашборд отдельно](https://github.com/spgsroot/bxd-muse/releases/download/windows-v1.1.0/BXD-Muse-Dashboard.zip) · [Инструкция](docs/dashboard.md) · [Данные и методика](benchmarks/README.md)
