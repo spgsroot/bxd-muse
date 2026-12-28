@@ -512,6 +512,43 @@ void test_openai_server_protocol_and_chat() {
 
 #if defined(AXD_HAVE_CUDA)
 
+void test_lazy_rows_and_nucleus() {
+  using axd::spec::verify_specinfer_tree_sample;
+  constexpr int V = 128;
+  axd::engine::TreeWindow tree;
+  tree.tokens = {0};
+  tree.parent = {-1};
+  const auto never_stop = [](int32_t) { return false; };
+  std::vector<float> logits(V, 0.f);
+  std::vector<int32_t> accepted;
+  int32_t bonus = -1;
+  // Tied logits: the full-sort reference keeps exactly the lowest K ids.
+  // Exercise both sides of the 64-element prefix and the exact boundary.
+  for (int k : {32, 64, 96}) {
+    std::mt19937_64 rng(35), reference(35);
+    std::uniform_real_distribution<double> uniform(0, 1);
+    for (int i = 0; i < 512; ++i) {
+      verify_specinfer_tree_sample(tree, logits.data(), V, 1.f, nullptr, nullptr, nullptr,
+          0, nullptr, -1, -1, 16, never_stop, rng, accepted, bonus, float(k) / V);
+      const int expected = static_cast<int>(uniform(reference) * k);
+      AXD_EXPECT(bonus == expected, "top-p must preserve tied order and the full nucleus");
+    }
+  }
+  tree.tokens = {0, 1, 2};
+  tree.parent = {-1, 0, 0};
+  logits.assign(3 * V, -1e38f);
+  std::vector<int> prepared;
+  std::mt19937_64 rng(17);
+  verify_specinfer_tree_sample(tree, logits.data(), V, 1.f, nullptr, nullptr, nullptr,
+      0, nullptr, -1, -1, 16, never_stop, rng, accepted, bonus, 1.f, 0, 0.f,
+      [&](int row) {
+        prepared.push_back(row);
+        logits[row * V + (row == 0 ? 2 : 7)] = 0.f;
+      });
+  AXD_EXPECT((prepared == std::vector<int>{0, 2}) && bonus == 7,
+             "mask only visited rows before sampling, never siblings");
+}
+
 void test_specinfer_multibranch_unbiasedness() {
   // Verify Theorem 3.1 exact target distribution (`KL == 0`) on a 5-node hybrid multi-branch tree:
   //   node 0 (root) -> child 1 (stochastic primary), child 2 (deterministic Rank-2) -> child 4 (det cont), child 3 (det Rank-3)
@@ -1852,6 +1889,7 @@ int main() {
     test_v011_tokenizer_and_json_schema_regression();
     test_v011_platform_utf8_and_mapped_file();
 #if defined(AXD_HAVE_CUDA)
+    test_lazy_rows_and_nucleus();
     test_specinfer_multibranch_unbiasedness();
     test_adaptive_relax_recycling_and_grammar_jump();
 #endif

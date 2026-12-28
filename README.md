@@ -1,10 +1,16 @@
-# BXD Muse 1.1 · Windows x64
+# BXD Muse · Linux 300K · RTX 5070 Ti 16 GB
 
-Local C++20/CUDA inference for Muse Glimmer 1.5 30B on a 16 GB Blackwell GPU. This tag contains the Windows source snapshot and its benchmark data. [Latest source](https://github.com/spgsroot/bxd-muse) · [Windows setup](docs/windows.md) · [Pi Muse Lite client](https://github.com/spgsroot/pi-muse-lite).
+Local C++20/CUDA inference for Muse Glimmer 1.5 30B Uncensored on Blackwell. This branch ports dynamic FFN residency from the Windows 1.1 snapshot to Linux and optimizes top-p sampling and JSON Schema verification. [Linux build and benchmarks](docs/linux-300k.md) · [Main branch](https://github.com/spgsroot/bxd-muse/tree/main) · [Windows 1.1](https://github.com/spgsroot/bxd-muse/tree/windows) · [Pi Muse Lite client](https://github.com/spgsroot/pi-muse-lite).
 
 Неофициальная сборка [BlackwellXceed-Dense v0.1.1](https://github.com/wjsghk7664/BlackwellXceed-Dense/tree/v0.1.1). Локальный API для одной модели, Q8 KV, DFlash 2 и режим `--no-relax`. По умолчанию слушает только `127.0.0.1:8080`. Веса загружаются отдельно.
 
-## С чего начать
+## Linux: контекст 300 000 токенов
+
+[Сборка, запуск и воспроизведение замеров](docs/linux-300k.md) · [Профиль reserve](deploy/reserve.conf) · [Данные A/B](benchmarks/decode-results.json)
+
+На RTX 5070 Ti 16 ГБ после оптимизации декодирования медиана на русском тексте выросла с 43,33 до 76,84 ток/с, на переводе в JSON с сэмплированием — с 48,65 до 82,17 ток/с. Это короткие синтетические запросы, не скорость на заполненном окне 300K. Измерения Windows ниже относятся к ранее выпущенным сборкам без этих изменений.
+
+## Windows: готовый релиз 1.1
 
 1. Скачайте Windows ZIP и сверьте SHA-256 в [релизе](https://github.com/spgsroot/bxd-muse/releases/tag/windows-v1.1.0).
 2. Положите два GGUF из [карточки весов](https://huggingface.co/karwin7664/BX-Muse-Glimmer-1.5-30B-Uncensored-Win16G-NVFP4-VTQ) в `models/`. Точные имена и хеши — в [MODELS.sha256](deploy/MODELS.sha256).
