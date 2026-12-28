@@ -704,7 +704,7 @@ struct HybridDenseEngine::Impl {
     stats.prefill_batch = max_batch;
     const bool muse = kv_int8 && spec.family == model::Family::MuseGlimmer && cc_major == 12 &&
                       !cfg.exact_fp32_fitq && !plan.host_avx2_ram_bytes && plan.host_pinned_dma_bytes;
-    stats.dynamic_ffn = muse && plan.hw.is_wddm && env_flag_on("BXD_DYNAMIC_FFN", "VXD_DYNAMIC_FFN");
+    stats.dynamic_ffn = muse && env_flag_on("BXD_DYNAMIC_FFN", "VXD_DYNAMIC_FFN");
     stats.one_exp = kv_int8 && cc_major == 12 && spec.family == model::Family::MuseGlimmer &&
                     kern::gpu::use_muse_q8_grouped() && kern::gpu::use_muse_q8_one_exp();
     stats.dma_ahead = muse && (plan.balanced_kv || env_flag_on("BXD_DMA_AHEAD", "VXD_DMA_AHEAD"));
@@ -1394,13 +1394,18 @@ struct HybridDenseEngine::Impl {
     if (!stats.dynamic_ffn || now < next_probe) return;
     next_probe = now + std::chrono::seconds(10);
     AXD_CU_CK(cudaSetDevice(cfg.device));
-    char bus[32]{};
-    AXD_CU_CK(cudaDeviceGetPCIBusId(bus, sizeof(bus), cfg.device));
-    const uint64_t phys = axd::plan::physical_free_vram(bus, cfg.device);
-    if (!phys) return;
     size_t avail = 0, total = 0;
     AXD_CU_CK(cudaMemGetInfo(&avail, &total));
-    const uint64_t free_b = std::min<uint64_t>(phys, avail);
+    // Native Linux reports device-wide free memory. WDDM also needs NVML
+    // to avoid overcommitting physical VRAM against the process quota.
+    uint64_t free_b = avail;
+    if (plan.hw.is_wddm) {
+      char bus[32]{};
+      AXD_CU_CK(cudaDeviceGetPCIBusId(bus, sizeof(bus), cfg.device));
+      const uint64_t phys = axd::plan::physical_free_vram(bus, cfg.device);
+      if (!phys) return;
+      free_b = std::min(free_b, phys);
+    }
     const uint64_t guard = std::max<uint64_t>(plan.opts.wddm_margin_bytes, 384ull << 20);
     if (free_b + (64ull << 20) < guard && stats.replica_layers) {
       AXD_CU_CK(cudaDeviceSynchronize());
