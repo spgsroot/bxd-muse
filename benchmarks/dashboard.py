@@ -32,7 +32,7 @@ def health():
             return str(value) if type(value) is int and 0 <= value < 10**10 else "—"
 
         return (
-            f"Сейчас · 127.0.0.1:8080   окно {field('max_context')}   батч {field('prefill_batch')}   "
+            f"Сейчас: 127.0.0.1:8080   окно {field('max_context')}   батч {field('prefill_batch')}   "
             f"RAM KV {field('ram_kv_used_mib')}/{field('ram_kv_mib')} МиБ   хиты {field('ram_kv_hits')}"
         )
     except (OSError, ValueError, http.client.HTTPException):
@@ -43,7 +43,7 @@ def health():
 
 def command_line():
     cli = argparse.ArgumentParser(
-        description="BXD Muse · сравнение сохранённых замеров, без запуска модели."
+        description="BXD Muse: сравнение сохранённых замеров, без запуска модели."
     )
     cli.add_argument("--page", choices=PAGES, default="summary", help="первая страница")
     cli.add_argument("--metric", choices=METRICS, default="tps", help="метрика на страницах 1–3")
@@ -199,7 +199,7 @@ def interactive(data, args):
         if state != last:
             last = state
             if width < 48 or rows < 8:
-                frame = ["Минимум 49×8 · Q выход"[: max(1, width)]]
+                frame = ["Минимум 49×8 / Q выход"[: max(1, width)]]
             else:
                 panel = Panel(data, width, color, metric, base, target, relative)
                 content = menu(panel) if showing_menu else panel.render(page)

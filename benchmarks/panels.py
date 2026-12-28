@@ -103,7 +103,7 @@ class Panel:
     def summary(self):
         d, a, b = self.d, self.base, self.target
         comparison = d.compare(a, b)
-        self.heading(f"{d.title(a)}  →  {d.title(b)}   /   Windows · 260K")
+        self.heading(f"{d.title(a)}  →  {d.title(b)}   /   Windows 260K")
         self.line(
             f"{METRICS[self.metric]}   {'↓ меньше лучше' if self.metric in LOWER else '↑ больше лучше'}"
         )
@@ -120,7 +120,7 @@ class Panel:
             if count >= 8:
                 # One common linear axis. The thin tick denotes the baseline.
                 length = round(count * y / scale) if scale else 0
-                bar = ["█" if k < length else "·" for k in range(count)]
+                bar = ["█" if k < length else "░" for k in range(count)]
                 bar[min(count - 1, round(count * x / scale) if scale else 0)] = "│"
                 row.append(self.ink("".join(bar), "header"))
             rows.append(row)
@@ -147,7 +147,7 @@ class Panel:
         return self.change(delta(ref, value), self.metric in LOWER)
 
     def metric_title(self):
-        mode = f" · Δ к {self.d.title(self.base)}" if self.relative else ""
+        mode = f" / Δ к {self.d.title(self.base)}" if self.relative else ""
         return METRICS[self.metric] + mode
 
     def stages(self):
@@ -206,7 +206,7 @@ class Panel:
         self.note("Разные старты, 2–3 повтора. Не все варианты вошли в релиз. Флаги: --json.")
 
     def cache(self):
-        self.heading("Префиксы 8,6K · время до полного ответа, с")
+        self.heading("Префиксы 8,6K: время до полного ответа, с")
         rows = []
         for key in (
             "wave2-before",
@@ -248,7 +248,7 @@ class Panel:
         self.note("Где восстановления нет, замер не подменяется временем первого чтения.")
 
     def lookup(self):
-        self.heading("Windows 1.0 · парный A/B в одном процессе")
+        self.heading("Windows 1.0: парный A/B в одном процессе")
         rows = []
         for case, groups in self.d.ab.items():
             a, b = pair(groups, "tps")
@@ -263,7 +263,7 @@ class Panel:
                 ]
             )
         self.table(["Ввод", "Пар", "Выкл.", "Вкл.", "Δ ток/с", "До, с", "После, с"], rows)
-        self.heading("Время обработки за запрос · медиана, мс")
+        self.heading("Время обработки за запрос, медиана, мс")
         self.table(
             ["Ввод", "Поиск до", "После", "BPE до", "После"],
             [
@@ -278,7 +278,7 @@ class Panel:
         self.note("Переключали только индекс N-грамм и кеш BPE. «Выкл.» не означает штатный BXD.")
 
     def gpu(self):
-        self.heading("Q8 · ядро attention, мкс за вызов · меньше лучше")
+        self.heading("Q8: ядро attention, мкс за вызов (меньше лучше)")
         rows = []
         for r in self.d.history["q8"]:
             if r["m"] != 16:
@@ -294,7 +294,7 @@ class Panel:
                 ]
             )
         self.table(["Ввод", "Upstream", "Muse 1.1", "Отношение", "Δ времени"], rows)
-        self.heading("Подбор глубины загрузки · 258 588 токенов")
+        self.heading("Подбор глубины загрузки на 258 588 токенах")
         rows = []
         for m, version in [(1, "1ae"), (4, "18e"), (8, "26e"), (12, "26e"), (16, "48e")]:
             times = {
@@ -308,7 +308,7 @@ class Panel:
         self.note("Сверху M=16. Снизу отдельный микротест. Не переносите ускорение ядра на весь ответ.")
 
     def early(self):
-        self.heading("Ранние сборки · три задачи в каждом профиле")
+        self.heading("Ранние сборки: три задачи в каждом профиле")
         rows = []
         for ctx, variants in self.d.history["contexts"].items():
             for key, group in variants.items():
@@ -332,7 +332,7 @@ class Panel:
         )
 
     def linux(self):
-        self.heading("Ubuntu 24.04 через WSL2 · не нативный Linux")
+        self.heading("Ubuntu 24.04 через WSL2 (не нативный Linux)")
         rows = []
         for key, run in self.d.linux.items():
             data, conf = run["requests"], run["config"]
@@ -355,7 +355,7 @@ class Panel:
         self.line(
             f"Возврат из RAM: {self.d.restore['cached']} токенов, {fmt(self.d.restore['sec'], 3)} с до полного ответа."
         )
-        self.heading("Калибровка · медиана времени пары, с")
+        self.heading("Калибровка: медиана времени пары, с")
         parts = []
         for label, group in zip(("База", "Fast", "1024"), self.d.calibration):
             tests = group["requests"]
@@ -364,11 +364,11 @@ class Panel:
         self.line("  /  ".join(parts))
 
     def pi(self):
-        self.heading("Pi · запуск CLI + модель + инструменты, с")
+        self.heading("Pi: запуск CLI + модель + инструменты, с")
         runs = self.d.history["pi"]
         a, b = [sum(numbers(runs[k], "sec")) for k in ("public-profile", "public-win11")]
         self.line(
-            f"Переносимый Pi, 13 задач · BXD 1.0 → 1.1: {fmt(a, 3)} → {fmt(b, 3)} с ({pct(delta(a, b))})"
+            f"Переносимый Pi, 13 задач / BXD 1.0 → 1.1: {fmt(a, 3)} → {fmt(b, 3)} с ({pct(delta(a, b))})"
         )
         self.note("Один прогон каждой версии. В том числе время работы инструментов, не TTFT.")
         rows = []
@@ -392,7 +392,7 @@ class Panel:
         )
 
     def checks(self):
-        self.heading("Windows · результаты проверок")
+        self.heading("Windows: результаты проверок")
         table = []
         for key in self.d.full:
             rows = self.d.runs[key]["requests"]
@@ -410,7 +410,7 @@ class Panel:
             f"Сравнение текста по SHA-256 с {self.d.title(self.base)}. Два дополнительных запроса — смена чата и восстановление."
         )
         checks = self.d.history["checks"]
-        self.heading("Контрольный стенд · Windows 1.1")
+        self.heading("Контрольный стенд: Windows 1.1")
         self.line(f"Q8: {checks['shapes']} побитовых сравнений. Win16G Mixed: OK.")
         self.line(
             f"kcheck: {checks['kcheck_failed']} прежних сбоя — Pure QAT NVFP4 и Volta VTQ_T4.", "down"
@@ -427,6 +427,6 @@ class Panel:
         self.lines = []
         index = list(PAGES).index(page) + 1
         self.line(f"BXD Muse   /   {index:02}  {PAGES[page]}", "text")
-        self.note("RTX 5070 Ti 16 ГБ  ·  Ryzen 7 9700X  ·  RAM 32 ГБ  ·  Muse Glimmer 1.5 30B")
+        self.note("RTX 5070 Ti 16 ГБ  /  Ryzen 7 9700X  /  RAM 32 ГБ  /  Muse Glimmer 1.5 30B")
         getattr(self, page)()
         return self.lines

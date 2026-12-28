@@ -121,7 +121,8 @@ void verify_specinfer_tree_sample(const engine::TreeWindow& tree,
                                   int32_t& bonus_tok,
                                   float top_p = 1.0f,
                                   int top_k = 0,
-                                  float min_p = 0.0f);
+                                  float min_p = 0.0f,
+                                  const std::function<void(int)>& prepare_row = {});
 
 SpecResult generate_speculative(engine::HybridDenseEngine& target,
                                 engine::HybridDenseEngine* companion_drafter,

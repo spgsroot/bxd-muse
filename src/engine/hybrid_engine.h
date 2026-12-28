@@ -61,6 +61,10 @@ struct EngineStats {
   int prefill_batch = 0;
   bool fast_prefill = false, dma_graph = false;
   uint64_t dma_graph_replays = 0;
+  int replica_layers = 0;
+  bool dynamic_ffn = false, dma_ahead = false, one_exp = false;
+  int tail_split_layers = 0;
+  uint64_t graph_replays = 0, replica_bytes = 0, last_stream_bytes = 0;
   int tail_layers = 0;
   int tail_full_until = 0;
   int tail_last_until = 0;
@@ -97,8 +101,7 @@ struct KvLayout {
   size_t bytes = 0;
   int min_reusable = 1;
   bool incremental = false;
-  // Only global append-only matrices get a stride. SWA, Q4 and DFlash are
-  // always copied in full. Fixed pitch allows extensions in the same 4K bucket.
+  // Only global append-only matrices get a stride; always copy SWA and DFlash in full.
   void add(void* device, size_t n, size_t stride = 0) {
     const size_t block = incremental ? stride * 4096 : 0;
     const size_t pitch = block ? ((n + block - 1) / block) * block : n;
@@ -129,7 +132,8 @@ class HybridDenseEngine {
   HybridDenseEngine(const HybridDenseEngine&) = delete;
   HybridDenseEngine& operator=(const HybridDenseEngine&) = delete;
 
-  void reset_kv();
+  void refresh_ffn_cache(); // only between requests with engine_mu_ held
+  void reset_kv(bool discard_weights = true);
   void truncate_kv(int new_seq_len);
   bool can_reuse_kv_prefix(int prefix_len) const;
   int seq_len() const;

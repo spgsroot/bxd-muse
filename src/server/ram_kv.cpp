@@ -10,6 +10,8 @@ namespace axd::server {
 int OpenAIServer::select_kv(std::span<const int32_t> prompt, int resident) {
   constexpr size_t threshold = 4096;
   constexpr uint64_t reserve = 4096ull << 20;
+  if (target_.stats().dynamic_ffn) target_.refresh_ffn_cache();
+  const size_t max_entries = std::max<size_t>(12, 3 * (ram_budget_ >> 30));
   if (!ram_budget_ || prompt.empty() || !cached_img_hashes_.empty()) return resident;
   auto reusable = [&](int n) {
     return target_.can_reuse_kv_prefix(n) && (!dflash_drafter_ || dflash_drafter_->can_reuse_kv_prefix(n));
@@ -18,7 +20,7 @@ int OpenAIServer::select_kv(std::span<const int32_t> prompt, int resident) {
   try {
     const auto mem = vx::platform::memory_info();
     const uint64_t avail = mem.commit_limit ? std::min(mem.available, mem.commit_avail) : mem.available;
-    if (avail < reserve) {
+    if (avail <= reserve) {
       backing_ = nullptr;
       ram_kv_.clear(); ram_bytes_ = 0;
       return resident;
@@ -61,9 +63,10 @@ int OpenAIServer::select_kv(std::span<const int32_t> prompt, int resident) {
         }
       }
       backing_ = nullptr;
-      if (bytes <= ram_budget_ && (old.blob || bytes <= avail - reserve)) {
+      const size_t need = old.blob ? sizeof(int32_t) * cached_kv_tokens_.size() : bytes;
+      if (bytes <= ram_budget_ && need <= avail - reserve) {
         while (!ram_kv_.empty() && ram_kv_.begin() != best &&
-               (ram_bytes_.load() + bytes > ram_budget_ || ram_kv_.size() >= 12)) {
+               (ram_bytes_.load() + bytes > ram_budget_ || ram_kv_.size() >= max_entries)) {
           ram_bytes_ -= ram_kv_.front().size(); ram_kv_.pop_front();
         }
         if (ram_bytes_.load() + bytes <= ram_budget_) {

@@ -8,7 +8,7 @@
       "models": [
         {
           "id": "muse-glimmer-uncensored",
-          "name": "Muse Glimmer 1.5 30B · 260K",
+          "name": "Muse Glimmer 1.5 30B (260K)",
           "contextWindow": 260000,
           "maxTokens": 16384,
           "input": [

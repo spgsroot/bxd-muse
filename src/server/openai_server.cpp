@@ -2425,8 +2425,16 @@ std::vector<int32_t> OpenAIServer::encode_input(std::string_view text, const Jso
 
 void OpenAIServer::publish_metrics(const spec::SpecResult& r, double ttft) {
   last_tps_ = r.tok_per_sec(); last_ttft_ = ttft; last_tau_ = r.mean_tau();
-  last_cache_ = r.reused_prefix_tokens; graph_replays_ = target_.stats().dma_graph_replays;
-  small_windows_ += r.small_windows; ++completed_;
+  last_cache_ = r.reused_prefix_tokens;
+  small_windows_ += r.small_windows;
+  // Copy mutable counters under engine_mu_; /health remains non-blocking during prefill.
+  const auto& stats = target_.stats();
+  graph_replays_ = stats.graph_replays;
+  dma_replays_ = stats.dma_graph_replays;
+  replica_layers_ = stats.replica_layers;
+  replica_bytes_ = stats.replica_bytes;
+  last_stream_bytes_ = stats.last_stream_bytes;
+  ++completed_;
 }
 
 OpenAIServer::OpenAIServer(engine::HybridDenseEngine& target,
@@ -2457,7 +2465,7 @@ OpenAIServer::OpenAIServer(engine::HybridDenseEngine& target,
     if (const char* value = std::getenv("BXD_RAM_KV_MIB")) {
       char* end = nullptr;
       const long mb = std::strtol(value, &end, 10);
-      if (end != value && !*end && mb > 0 && mb <= 8192) ram_budget_ = size_t(mb) << 20;
+      if (end != value && !*end && mb > 0 && mb <= 16384) ram_budget_ = size_t(mb) << 20;
     }
   }
   auto add_eos = [&](std::string_view s) {
@@ -2703,12 +2711,21 @@ void OpenAIServer::handle_client(uintptr_t sock_handle) {
     jw.key("ram_kv_saves").value(ram_saves_.load());
     const auto& split = target_.split_plan();
     jw.key("prefill_batch").value(target_.stats().prefill_batch);
-    jw.key("fast_prefill").value(target_.stats().fast_prefill);
     jw.key("kv_mib").value(int(split.kv_cache_vram_bytes >> 20));
     jw.key("vram_budget_mib").value(int(split.usable_vram_budget >> 20));
+    jw.key("fast_prefill").value(target_.stats().fast_prefill);
     jw.key("q4_recent").value(split.opts.q4_recent);
     jw.key("dma_graph").value(target_.stats().dma_graph);
-    jw.key("dma_replays").value(graph_replays_.load());
+    jw.key("dma_replays").value(dma_replays_.load());
+    jw.key("dynamic_ffn").value(target_.stats().dynamic_ffn);
+    jw.key("q8_one_exp").value(target_.stats().one_exp);
+    jw.key("kv_tail_split_layers").value(target_.stats().tail_split_layers);
+    jw.key("balanced_kv").value(split.balanced_kv);
+    jw.key("dma_ahead").value(target_.stats().dma_ahead);
+    jw.key("ffn_replica_mib").value(int(replica_bytes_.load() >> 20));
+    jw.key("ffn_replica_layers").value(replica_layers_.load());
+    jw.key("last_step_stream_mib").value(int(last_stream_bytes_.load() >> 20));
+    jw.key("graph_replays").value(graph_replays_.load());
     jw.key("token_prefix").value(keep_prefix_);
     jw.key("prefix_hits").value(prefix_hits_.load());
     jw.key("prefix_tokens").value(prefix_tokens_.load());

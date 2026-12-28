@@ -171,7 +171,8 @@ void softmax_sample_probs(const float* logits, int V, float temp,
   }
   const float min_thresh = use_min_p ? (max_p * min_p) : 0.0f;
   std::vector<std::pair<float, int32_t>> cand;
-  cand.reserve(use_top_k ? static_cast<size_t>(std::min(V, std::max(top_k * 4, 256))) : 256);
+  // In the common unfiltered case virtually every vocabulary item survives.
+  cand.reserve(use_min_p ? 256u : static_cast<size_t>(V));
   for (int i = 0; i < V; ++i) {
     const float p = probs[static_cast<size_t>(i)];
     if (p > 0.0f && (i == max_idx || p >= min_thresh)) {
@@ -188,7 +189,17 @@ void softmax_sample_probs(const float* logits, int V, float temp,
     std::partial_sort(cand.begin(), cand.begin() + top_k, cand.end(), cmp);
     cand.resize(static_cast<size_t>(top_k));
   } else if (use_top_p) {
-    std::sort(cand.begin(), cand.end(), cmp);
+    // Get the exact beginning of the same total ordering as the full sort.
+    // Most rows reach the nucleus in a few tokens. Do not truncate a flat tail.
+    const size_t prefix = std::min<size_t>(64, cand.size());
+    std::partial_sort(cand.begin(), cand.begin() + prefix, cand.end(), cmp);
+    double mass = 0.0;
+    for (size_t i = 0; i < prefix; ++i) mass += static_cast<double>(cand[i].first);
+    if (mass < static_cast<double>(top_p)) {
+      std::sort(cand.begin() + prefix, cand.end(), cmp);
+    } else {
+      cand.resize(prefix);
+    }
   }
 
   if (use_top_p) {
@@ -724,7 +735,8 @@ void verify_specinfer_tree_sample(const engine::TreeWindow& tree,
                                   int32_t& bonus_tok,
                                   float top_p,
                                   int top_k,
-                                  float min_p) {
+                                  float min_p,
+                                  const std::function<void(int)>& prepare_row) {
   accepted_nodes.clear();
   accepted_nodes.push_back(0);
   bonus_tok = -1;
@@ -736,6 +748,7 @@ void verify_specinfer_tree_sample(const engine::TreeWindow& tree,
 
   int cur_node = 0;
   while (true) {
+    if (prepare_row) prepare_row(cur_node);
     softmax_sample_probs(target_logits + static_cast<size_t>(cur_node) * V, V, temperature,
                          top_p, top_k, min_p, p_orig);
     p_rem = p_orig;
@@ -847,7 +860,9 @@ SpecResult generate_speculative(engine::HybridDenseEngine& target,
     if (companion_drafter) companion_drafter->truncate_kv(reuse_n);
     if (dflash_drafter) dflash_drafter->truncate_kv(reuse_n);
   } else {
-    target.reset_kv();
+    // A logical reset does not touch physical KV rows. Keep still-valid cached
+    // weights; each write and restore invalidates the affected ranges separately.
+    target.reset_kv(false);
     if (companion_drafter) companion_drafter->reset_kv();
     if (dflash_drafter) dflash_drafter->reset_kv();
   }
@@ -1866,13 +1881,16 @@ SpecResult generate_speculative(engine::HybridDenseEngine& target,
       }
     }
 
-    if (has_grammar) {
-      for (int m = 0; m < M; ++m) {
-        node_argmax[static_cast<size_t>(m)] = cfg.grammar->mask_logits(
-            node_states[static_cast<size_t>(m)],
-            target_logits.data() + static_cast<size_t>(m) * V, V);
-      }
-    }
+    // Verification only walks one path. Do not build masks for rejected siblings.
+    // With no logit modifiers an allowed GPU winner is also the constrained
+    // greedy winner (both argmax implementations break ties by lower token id).
+    auto mask_row = [&](int m) {
+      if (!has_grammar) return;
+      const auto& state = node_states[static_cast<size_t>(m)];
+      auto& winner = node_argmax[static_cast<size_t>(m)];
+      if (greedy && !use_logit_mods && cfg.grammar->is_token_allowed(state, winner)) return;
+      winner = cfg.grammar->mask_logits(state, target_logits.data() + static_cast<size_t>(m) * V, V);
+    };
 
     std::vector<int32_t> accepted_nodes;
     int32_t bonus_tok = -1;
@@ -1888,6 +1906,7 @@ SpecResult generate_speculative(engine::HybridDenseEngine& target,
         accepted_nodes.push_back(0);
         int cur_node = 0;
         while (true) {
+          mask_row(cur_node);
           const int32_t want = node_argmax[static_cast<size_t>(cur_node)];
           int matched_child = -1;
           for (int c = cur_node + 1; c < M; ++c) {
@@ -1937,7 +1956,8 @@ SpecResult generate_speculative(engine::HybridDenseEngine& target,
           bonus_tok,
           cfg.top_p,
           cfg.top_k,
-          cfg.min_p);
+          cfg.min_p,
+          std::ref(mask_row));
     }
 
     // Harvest ALL M verified tree transitions (including rejected branches!) into TokenRecyclingCache!

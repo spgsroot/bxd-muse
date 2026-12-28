@@ -2,17 +2,21 @@
 
 **C++20 / CUDA inference for Muse Glimmer 1.5 30B on a 16 GB Blackwell GPU.** Local OpenAI-compatible API, DFlash 2, reusable RAM KV snapshots, Windows and Ubuntu packages. Independent downstream build of [BlackwellXceed-Dense 0.1.1](https://github.com/wjsghk7664/BlackwellXceed-Dense/tree/v0.1.1), not an official model release.
 
-[Ubuntu release](https://github.com/spgsroot/bxd-muse/releases/tag/v1.0.0) · [Windows release](https://github.com/spgsroot/bxd-muse/releases/tag/windows-v1.1.0) · [English guide](docs/english.md) · [Pi Muse Lite](https://github.com/spgsroot/pi-muse-lite)
+[Ubuntu release](https://github.com/spgsroot/bxd-muse/releases/tag/v1.0.0) | [Windows release](https://github.com/spgsroot/bxd-muse/releases/tag/windows-v1.1.0) | [English guide](docs/english.md) | [Pi Muse Lite](https://github.com/spgsroot/pi-muse-lite)
 
-**Linux 300K на RTX 5070 Ti 16 ГБ:** [исходники](https://github.com/spgsroot/bxd-muse/tree/linux-300k) · [сборка, профиль памяти и замеры](https://github.com/spgsroot/bxd-muse/blob/linux-300k/docs/linux-300k.md). Отдельная ветка на базе 1.1 с динамическими копиями FFN на Linux и оптимизациями `top_p` и JSON Schema. В готовые релизы ниже эти изменения не входят.
+## Linux 300K на RTX 5070 Ti 16 ГБ
+
+В `main` доступен [профиль на 300 000 токенов](docs/linux-300k.md) для Muse Glimmer 1.5 30B Uncensored. Он включает динамические копии FFN, KV Q8 и DFlash 2. Для запуска соберите движок из исходников. Готовые релизы Ubuntu 1.0 и Windows 1.1 этот профиль не содержат.
+
+В [A/B-тесте](benchmarks/decode-results.json) на коротких запросах оптимизации `top_p` и JSON Schema подняли медиану генерации русского текста с 43,33 до 76,84 ток/с, перевода в JSON с сэмплированием — с 48,65 до 82,17 ток/с. [Проверка длинного контекста](docs/linux-300k.md#память-и-длинный-контекст) проводилась отдельно.
 
 ## Сравнение производительности в терминале
 
-[Скачать дашборд отдельно](https://github.com/spgsroot/bxd-muse/releases/download/windows-v1.1.0/BXD-Muse-Dashboard.zip) · [Инструкция](docs/dashboard.md) · [Данные и методика](benchmarks/README.md)
+[Скачать дашборд отдельно](https://github.com/spgsroot/bxd-muse/releases/download/windows-v1.1.0/BXD-Muse-Dashboard.zip) | [Инструкция](docs/dashboard.md) | [Данные и методика](benchmarks/README.md)
 
 Откройте `Dashboard.cmd` на Windows или запустите `python3 -B benchmarks/dashboard.py`. Нужен только Python 3.11+. Для просмотра не требуются CUDA, веса, сервер или доступ в интернет. `1–0` — разделы, `M` — метрика, `B` — база, `T` — цель, `D` — проценты, `?` — помощь. Можно импортировать результат собственного прогона и отдельно включить счётчики локального `/health`.
 
-**Windows · медиана генерации, ток/с**. Одинаковые веса Win16G и окно 260K на RTX 5070 Ti, KV Q8, DFlash 2 × 16, `--no-relax`. Первый столбец результатов — исходный BXD 0.1.1 без патчей, не предыдущая версия Muse. Сравнение полных профилей, включая разные батчи и распределение FFN.
+**Медиана скорости генерации на Windows, ток/с**. Одинаковые веса Win16G и окно 260K на RTX 5070 Ti, KV Q8, DFlash 2 × 16, `--no-relax`. Первый столбец результатов — исходный BXD 0.1.1 без патчей, не предыдущая версия Muse. Сравнение полных профилей, включая разные батчи и распределение FFN.
 
 | Ввод | BXD 0.1.1 | GQA + RAM KV | + FFN и CUDA Graph | Muse 1.0 | Muse 1.1 |
 |---|---:|---:|---:|---:|---:|
@@ -28,10 +32,11 @@
 
 | Платформа | Сборка | Документация |
 |---|---|---|
-| Ubuntu Server 24.04 x86-64 | [TAR.GZ и SHA-256](https://github.com/spgsroot/bxd-muse/releases/tag/v1.0.0) · `main` | [Сборка, systemd, автотюнинг, SSH](START-RU.md) |
-| Windows x64 | [ZIP и SHA-256](https://github.com/spgsroot/bxd-muse/releases/tag/windows-v1.1.0) · [точный тег исходников](https://github.com/spgsroot/bxd-muse/tree/windows-v1.1.0) | [Лаунчер и сборка](docs/windows.md) |
+| Linux x86-64, профиль 300K | Исходники `main` | [Сборка и запуск на 16 ГБ](docs/linux-300k.md) |
+| Ubuntu Server 24.04 x86-64 | [TAR.GZ и SHA-256](https://github.com/spgsroot/bxd-muse/releases/tag/v1.0.0) | [Сборка, systemd, автотюнинг, SSH](START-RU.md) |
+| Windows x64 | [ZIP и SHA-256](https://github.com/spgsroot/bxd-muse/releases/tag/windows-v1.1.0), [точный тег исходников](https://github.com/spgsroot/bxd-muse/tree/windows-v1.1.0) | [Лаунчер и сборка](docs/windows.md) |
 
-**`main` содержит Linux-движок и общий дашборд.** Для Windows 1.1 используйте ветку [windows](https://github.com/spgsroot/bxd-muse/tree/windows) или тег `windows-v1.1.0`. Релиз Ubuntu 1.0 и исторические теги не изменены.
+Для точного воспроизведения готовых сборок используйте теги `v1.0.0` (Ubuntu) и `windows-v1.1.0` (Windows).
 
 Проверено на RTX 5070 Ti 16 ГБ, Ryzen 7 9700X, 32 ГБ RAM. Бинарники собраны для `sm_120a` с CUDA 13.0.2. Нужен совместимый драйвер. В самом Git только исходники и тестовые данные: скачивайте приложенные файлы релиза, не автоматически созданный архив **Source code**, если не хотите компилировать.
 
@@ -44,7 +49,7 @@ muse_glimmer_1_5_30b_dflash2_vtq_t3.gguf
 
 Сверьте [контрольные суммы](deploy/MODELS.sha256) и условия использования модели. Название Win16G — вариант весов, подходящий и для Linux. Держите их вне Git.
 
-## Быстрый запуск
+## Быстрый запуск готовых релизов
 
 После распаковки Linux-релиза, из его каталога, с двумя файлами в `models/`:
 
@@ -77,12 +82,12 @@ curl -fsS http://127.0.0.1:8080/v1/chat/completions \
 
 **Возврат к длинному чату из RAM занял 3,07 с** до полного короткого ответа, повторно использовано 258 570 токенов. Это не время холодного старта. Q4 экономит память, но здесь снижает скорость и может изменить ответ, поэтому выключен по умолчанию. Батч 1024 ускорял первое чтение, но не всегда генерацию. В 12 контрольных задачах стандартный режим сохранил публичные ответы Linux-эталона.
 
-[Все результаты и ограничения](RESULTS-RU.md) · [Исходные измерения, A/B на Windows и воспроизведение](benchmarks/README.md)
+[Все результаты и ограничения](RESULTS-RU.md) | [Исходные измерения, A/B на Windows и воспроизведение](benchmarks/README.md)
 
 ## Что изменено относительно upstream
 
-- **Декодирование:** специализированное Q8 GQA, точный индекс N-грамм для трёх этапов DFlash, повторное использование буфера черновика.
-- **Память:** снимки основной модели и DFlash в RAM, временное размещение копий FFN в ещё свободных строках глобального KV. Инкрементальная запись и кеш токенизированного префикса доступны на Linux и Windows 1.1. На Windows 1.1 добавлены динамические копии FFN, размещение по банкам KV, опережающая очередь DMA и до 16 ГиБ снимков по мере необходимости.
+- **Декодирование:** частичная сортировка для `top_p`, проверка JSON Schema только на посещаемых узлах DFlash, специализированное Q8 GQA, точный индекс N-грамм для трёх этапов DFlash, повторное использование буфера черновика.
+- **Память:** снимки основной модели и DFlash в RAM, временное размещение копий FFN в ещё свободных строках глобального KV. Инкрементальная запись и кеш токенизированного префикса доступны на Linux и Windows 1.1. В `main` и Windows 1.1 доступны динамические копии FFN, размещение по банкам KV, опережающая очередь DMA и до 16 ГиБ снимков по мере необходимости.
 - **Профилирование:** отдельные счётчики токенизации, поиска, принятия черновиков и попаданий KV. `python3 deploy/muse.py monitor --interval 3` для работающего Linux-сервера.
 - **Эксперименты:** размер батча, упреждающая загрузка FlashAttention, адаптивное окно проверки, CUDA Graph с DMA, гибридный KV. Доступность опции не означает выигрыш на каждом GPU.
 
@@ -90,4 +95,4 @@ curl -fsS http://127.0.0.1:8080/v1/chat/completions \
 
 Из исходников на Ubuntu: установите CMake 3.24+, Ninja, GCC 13, Python 3 и CUDA Toolkit с `nvcc` для SM120a, затем `./build-linux.sh`. На свободной GPU `GPU_TEST=1 ./build-linux.sh` запускает дополнительные тесты. Для Windows используйте соответствующий тег и `build-windows.cmd`. Сборки релиза не подписаны: сверяйте SHA-256 и при необходимости собирайте из исходников.
 
-[Исходная ревизия](https://github.com/wjsghk7664/BlackwellXceed-Dense/commit/d4b968cfe79579dccb01cc4e939cc65b18d88a4d) · [Apache-2.0](LICENSE) · [NOTICE](NOTICE) · [Сторонние компоненты](THIRD_PARTY.md). Права на веса, CUDA и драйверы регулируются отдельно.
+[Исходная ревизия](https://github.com/wjsghk7664/BlackwellXceed-Dense/commit/d4b968cfe79579dccb01cc4e939cc65b18d88a4d) | [Apache-2.0](LICENSE) | [NOTICE](NOTICE) | [Сторонние компоненты](THIRD_PARTY.md). Права на веса, CUDA и драйверы регулируются отдельно.

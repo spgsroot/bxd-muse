@@ -1,8 +1,12 @@
-# BXD Muse · Quick start
+# BXD Muse quick start
 
 Independent downstream of [BlackwellXceed-Dense v0.1.1](https://github.com/wjsghk7664/BlackwellXceed-Dense/tree/v0.1.1). Target: NVIDIA SM120a, 16 GB VRAM, x86-64. The prebuilt binaries require a CUDA 13 compatible driver. Models are **not included**. Obtain the two exact [GGUF files](https://huggingface.co/karwin7664/BX-Muse-Glimmer-1.5-30B-Uncensored-Win16G-NVFP4-VTQ) listed in [MODELS.sha256](../deploy/MODELS.sha256) and review their terms.
 
-## Ubuntu 24.04
+## Linux 300K from source
+
+Build `main` and follow the [300K setup and benchmark instructions](linux-300k.md). The `reserve` profile targets a dedicated 16 GB RTX 5070 Ti and uses up to 12 GiB of system RAM for KV snapshots. The 300K window includes the prompt, history and completion. The published decode measurements used short prompts. Neither prebuilt release below includes the new sampling and JSON Schema optimizations.
+
+## Ubuntu 24.04 release
 
 Download the [Linux release](https://github.com/spgsroot/bxd-muse/releases/tag/v1.0.0) and its checksum. From the extracted `muse-linux` directory with both files in `models/`:
 
@@ -18,7 +22,7 @@ To build from source instead, run `./build-linux.sh` with CMake, GCC 13, Ninja a
 
 ## Windows
 
-Use the [Windows release](https://github.com/spgsroot/bxd-muse/releases/tag/windows-v1.1.0). Extract the ZIP, put the GGUFs under `models/` and run `Start-BXD.cmd`. For a smaller window, run `Start-BXD.cmd 200000`. Windows source is on `windows`, pinned by `windows-v1.1.0`. `main` remains the Linux engine. The Windows 260K launcher enables incremental KV, prompt checkpoints and opportunistic FFN replicas. RAM KV is capped at 16 GiB on demand, not preallocated. `Inference-Mode.ps1` only previews potential application closures unless you pass `-Apply`.
+Use the [Windows release](https://github.com/spgsroot/bxd-muse/releases/tag/windows-v1.1.0). Extract the ZIP, put the GGUFs under `models/` and run `Start-BXD.cmd`. For a smaller window, run `Start-BXD.cmd 200000`. For the exact Windows release source, check out `windows-v1.1.0`. The Windows 260K launcher enables incremental KV, prompt checkpoints and opportunistic FFN replicas. RAM KV is capped at 16 GiB on demand, not preallocated. `Inference-Mode.ps1` only previews potential application closures unless you pass `-Apply`.
 
 ## Terminal dashboard
 

@@ -512,6 +512,43 @@ void test_openai_server_protocol_and_chat() {
 
 #if defined(AXD_HAVE_CUDA)
 
+void test_lazy_rows_and_nucleus() {
+  using axd::spec::verify_specinfer_tree_sample;
+  constexpr int V = 128;
+  axd::engine::TreeWindow tree;
+  tree.tokens = {0};
+  tree.parent = {-1};
+  const auto never_stop = [](int32_t) { return false; };
+  std::vector<float> logits(V, 0.f);
+  std::vector<int32_t> accepted;
+  int32_t bonus = -1;
+  // Tied logits: the full-sort reference keeps exactly the lowest K ids.
+  // Exercise both sides of the 64-element prefix and the exact boundary.
+  for (int k : {32, 64, 96}) {
+    std::mt19937_64 rng(35), reference(35);
+    std::uniform_real_distribution<double> uniform(0, 1);
+    for (int i = 0; i < 512; ++i) {
+      verify_specinfer_tree_sample(tree, logits.data(), V, 1.f, nullptr, nullptr, nullptr,
+          0, nullptr, -1, -1, 16, never_stop, rng, accepted, bonus, float(k) / V);
+      const int expected = static_cast<int>(uniform(reference) * k);
+      AXD_EXPECT(bonus == expected, "top-p must preserve tied order and the full nucleus");
+    }
+  }
+  tree.tokens = {0, 1, 2};
+  tree.parent = {-1, 0, 0};
+  logits.assign(3 * V, -1e38f);
+  std::vector<int> prepared;
+  std::mt19937_64 rng(17);
+  verify_specinfer_tree_sample(tree, logits.data(), V, 1.f, nullptr, nullptr, nullptr,
+      0, nullptr, -1, -1, 16, never_stop, rng, accepted, bonus, 1.f, 0, 0.f,
+      [&](int row) {
+        prepared.push_back(row);
+        logits[row * V + (row == 0 ? 2 : 7)] = 0.f;
+      });
+  AXD_EXPECT((prepared == std::vector<int>{0, 2}) && bonus == 7,
+             "mask only visited rows before sampling, never siblings");
+}
+
 void test_specinfer_multibranch_unbiasedness() {
   // Verify Theorem 3.1 exact target distribution (`KL == 0`) on a 5-node hybrid multi-branch tree:
   //   node 0 (root) -> child 1 (stochastic primary), child 2 (deterministic Rank-2) -> child 4 (det cont), child 3 (det Rank-3)
@@ -855,12 +892,54 @@ void test_blackwell_nvfp4_mxfp_and_planner() {
     AXD_EXPECT(big.workspace_vram_bytes > base.workspace_vram_bytes && big.usable_vram_budget+(128ull<<20)==base.usable_vram_budget,
                "batch or Linux guard budget not charged");
     tuned.prefill_batch = 512; tuned.q4_recent = 8192;
+    tuned.balance_kv = true;
     const auto cold = axd::plan::build_split_plan(win16_spec, linux_hw, tuned);
+    AXD_EXPECT(!cold.balanced_kv, "cold KV must not lend its ring to FFN");
     AXD_EXPECT(base.kv_cache_vram_bytes > cold.kv_cache_vram_bytes+(600ull<<20), "cold KV budget mismatch");
     tuned.kv_fp8_or_q8 = false;
     bool refused = false;
     try { (void)axd::plan::build_split_plan(win16_spec, linux_hw, tuned); } catch (const std::exception&) { refused = true; }
     AXD_EXPECT(refused, "cold/FP16 combination must fail closed");
+  }
+  {
+    axd::plan::PlanOptions tuned;
+    tuned.max_context = 260000; tuned.drafter_vram_bytes = 1461ull<<20;
+    const auto base = axd::plan::build_split_plan(win16_spec, hw_5060ti_win, tuned);
+    tuned.budget_ceiling = base.usable_vram_budget - (64ull<<20);
+    tuned.prefill_batch = 1024;
+    const auto big = axd::plan::build_split_plan(win16_spec, hw_5060ti_win, tuned);
+    AXD_EXPECT(big.workspace_vram_bytes > base.workspace_vram_bytes && big.kv_cache_vram_bytes > base.kv_cache_vram_bytes &&
+               big.usable_vram_budget == tuned.budget_ceiling && big.total_vram_used_bytes <= big.usable_vram_budget, "prefill charge and budget");
+    tuned.budget_ceiling = 32768ull<<20;
+    AXD_EXPECT(axd::plan::build_split_plan(win16_spec, hw_5060ti_win, tuned).usable_vram_budget == base.usable_vram_budget, "guard bypass");
+    tuned.prefill_batch = 513;
+    bool refused = false;
+    try { (void)axd::plan::build_split_plan(win16_spec, hw_5060ti_win, tuned); } catch (const std::exception&) { refused = true; }
+    AXD_EXPECT(refused, "invalid batch must fail closed");
+    tuned.balance_kv = true;
+    int balanced_count = 0;
+    for (int batch : {512, 768, 1024}) for (int budget = 13200; budget <= 15100; budget += 13) {
+      tuned.prefill_batch = batch;
+      tuned.budget_ceiling = uint64_t(budget) << 20;
+      const auto layout = axd::plan::build_split_plan(win16_spec, hw_5060ti_win, tuned);
+      AXD_EXPECT(layout.total_vram_used_bytes <= layout.usable_vram_budget, "layout crossed physical guard");
+      AXD_EXPECT(layout.static_ffn_vram_bytes + layout.host_pinned_dma_bytes == win16_spec.bytes_ffn_total,
+                 "missing FFN bytes");
+      if (!layout.balanced_kv) continue;
+      ++balanced_count;
+      int spills = 0;
+      for (const auto& layer : layout.layers) {
+        AXD_EXPECT(layer.vram_ffn_blocks128 + layer.dma_ffn_blocks128 == layer.total_ffn_blocks128,
+                   "FFN row coverage");
+        if (!layer.dma_ffn_blocks128) continue;
+        ++spills;
+        const auto bytes = win16_spec.layer_ffn_bytes[layer.layer_idx] / layer.total_ffn_blocks128 * layer.dma_ffn_blocks128;
+        AXD_EXPECT(bytes * 2 + (4ull << 20) <= layout.dma_pingpong_vram_bytes && bytes + 320 <= 256ull*(260000-5120),
+                   "FFN slab must fit both ping-pong and KV banks");
+      }
+      AXD_EXPECT(spills == 26, "one spill per global bank");
+    }
+    AXD_EXPECT(balanced_count > 0, "balanced layout not exercised");
 #if defined(AXD_HAVE_CUDA)
     axd::engine::KvLayout a,b; a.incremental=b.incremental=true;
     a.add(nullptr,5200*256,256); b.add(nullptr,8100*256,256);
@@ -1830,6 +1909,7 @@ int main() {
     test_v011_tokenizer_and_json_schema_regression();
     test_v011_platform_utf8_and_mapped_file();
 #if defined(AXD_HAVE_CUDA)
+    test_lazy_rows_and_nucleus();
     test_specinfer_multibranch_unbiasedness();
     test_adaptive_relax_recycling_and_grammar_jump();
 #endif

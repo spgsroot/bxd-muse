@@ -60,6 +60,8 @@ void apply_muse_plan(axd::plan::PlanOptions& p) {
   p.linux_margin_bytes = uint64_t(number("BXD_LINUX_MARGIN_MIB",256,192,4096)) << 20;
   p.prefill_batch = number("BXD_PREFILL_BATCH",0,0,2048);
   p.q4_recent = number("BXD_Q4_RECENT",0,0,131072);
+  p.balance_kv = number("BXD_KV_BALANCE",0,0,1) != 0;
+  p.budget_ceiling = uint64_t(number("BXD_PLAN_MIB",0,0,131072)) << 20;
 }
 
 uint32_t parse_type_name(std::string_view s) {
